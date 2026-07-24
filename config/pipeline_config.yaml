@@ -1,0 +1,154 @@
+# ==============================================================================
+# HaplotypePCA pipeline configuration
+#
+# This file defines every user-configurable parameter for the pipeline
+# described in doc/FullDokumentation.tex. Copy this file, edit the paths and
+# parameters below, and pass it to shell/main.sh with --config <file>.
+#
+# All paths may be absolute or relative to the directory from which
+# shell/main.sh is invoked.
+# ==============================================================================
+
+paths:
+  # Allele-frequency matrix. Rows = SNPs, columns = samples.
+  # Required columns (case-insensitive, flexible naming): CHROM/Chromosome/chr,
+  # POS/Position/pos. SNP_ID column optional.
+  # Accepted extensions: .tsv .txt .csv .tsv.gz .txt.gz .csv.gz
+  af_matrix: "data/Barghi_2017/Barghi_2017.af.gz"
+
+  # Metadata table. One row per sample.
+  metadata: "data/Barghi_2017/Meta.csv"
+
+  # Optional weight / depth / count matrix. Same genomic coordinates and
+  # sample columns as af_matrix. Leave empty ("") if not available.
+  weight_matrix: "data/Barghi_2017/Barghi_2017.depths.gz"
+
+  # Optional file with one sample name per line to exclude, in addition to
+  # (or instead of) samples.exclude below. Leave empty ("") if not used.
+  exclude_samples_file: ""
+
+  # Root output directory. Sub-directories 00_validation ... 11_reports and
+  # logs/ are created automatically underneath this path.
+  output_dir: "results_Barghi"
+
+# ------------------------------------------------------------------------------
+samples:
+  # Column in the metadata table that identifies each sample. Values in this
+  # column must match the sample column names in the allele-frequency matrix.
+  id_col: "ID"
+  generation_col: "Generation"
+  treatment_col: "Treatment"
+  replicate_col: "Replicate"
+
+  # Explicit list of sample names to exclude (in addition to exclude_samples_file).
+  exclude: []
+
+# ------------------------------------------------------------------------------
+input_format:
+  # "auto" detects the delimiter from the file extension / content.
+  # Otherwise one of: "tab", "comma"
+  delimiter: "auto"
+
+# ------------------------------------------------------------------------------
+filtering:
+  max_missing_frac: 0.0        # remove SNPs with more than this fraction missing
+  min_mean_af: 0.0              # remove SNPs with mean AF below this value
+  max_mean_af: 1.0              # remove SNPs with mean AF above this value
+  min_maf: 0.0                  # remove SNPs with global MAF (min(mean,1-mean)) below this
+  min_variance: 0.0             # remove SNPs with AF variance across samples below this
+  min_weight: 0                 # remove SNPs with mean weight/depth below this (0 = off)
+  max_weight: 0                 # remove SNPs with mean weight/depth above this (0 = off)
+  max_zero_frac: 0.10           # remove SNPs with more than this fraction of samples at AF == 0 (set to 1.0 to disable)
+  remove_invariant: true        # remove SNPs with zero variance across retained samples
+  remove_duplicated_positions: true
+  exclude_chroms: []            # list of chromosome/scaffold names to drop entirely
+  exclude_regions_bed: ""       # optional BED file of regions to exclude
+
+# ------------------------------------------------------------------------------
+model:
+  # Fixed-effect formula (right-hand side), using metadata column names.
+  #
+  # NOTE: the bundled Barghi_2017 example dataset contains only a single
+  # Treatment level ("Hot"), so Treatment cannot be used as a fixed effect
+  # (a single-level factor is not identifiable). The example formula below
+  # therefore tests the main effect of Generation only. If your own dataset
+  # contains multiple treatments, a formula such as "Generation * Treatment"
+  # with focal_term "Generation:Treatment" is recommended instead (see
+  # test/config/test_config.yaml for a worked multi-treatment example).
+  fixed_formula: "Generation"
+
+  # Random-effect formula, lme4/glmmTMB syntax. Leave empty ("") for no
+  # random effects (plain GLM).
+  random_formula: "(1 | Replicate)"
+
+  # Term whose p-value / effect size is extracted as the focal statistic.
+  # Must match a term produced by the fixed_formula (e.g. an interaction).
+  focal_term: "Generation"
+
+  # Family for the SNP-wise model: gaussian | binomial | quasibinomial | betabinomial
+  family: "binomial"
+
+  # If TRUE and a weight_matrix is supplied, the weight/depth matrix is used
+  # as the binomial denominator (proper count formulation: cbind(successes,
+  # failures) ~ ...) rather than treating the allele frequency as a
+  # continuous [0,1] response.
+  use_weights_as_denominator: true
+
+# ------------------------------------------------------------------------------
+windows:
+  physical:
+    - {size_bp: 50000, step_bp: 10000}
+  snp_count:
+    - {n_snps: 100, step_snps: 20}
+  min_snps_per_window: 10
+
+# ------------------------------------------------------------------------------
+pca:
+  scale: false                  # sensitivity analysis only; primary analysis centers, does not scale
+  pc_selection:
+    strategy: "cumulative_variance"   # fixed | individual_up_to | cumulative_variance | eigenvalue_threshold | all_nonzero
+    n_pcs: 2                          # used by "fixed" and "individual_up_to"
+    cum_var_threshold: 0.80           # used by "cumulative_variance"
+
+# ------------------------------------------------------------------------------
+bootstrap:
+  enabled: false
+  n_boot: 200
+  eigenvalue_ratio_threshold: 1.2     # below this ratio -> use Procrustes/subspace comparison
+  seed: 1
+
+# ------------------------------------------------------------------------------
+permutation:
+  enabled: false
+  n_perm: 200
+  permute_variable: "Treatment"
+  block_variable: "Replicate"
+  seed: 1
+
+# ------------------------------------------------------------------------------
+multiple_testing:
+  method: "BH"                  # BH | qvalue
+
+# ------------------------------------------------------------------------------
+compute:
+  threads: 64
+  seed: 42
+
+# ------------------------------------------------------------------------------
+plotting:
+  chrom_order_file: ""          # optional file, one chromosome name per line, defines plotting order
+  # Optional explicit whitelist AND plot order of chromosomes/contigs to
+  # include in ALL genomic figures (Manhattan plots and genomic tracks in
+  # stage 10). Each listed chromosome is drawn in its own facet panel, in
+  # the order given here. If empty (default), ALL observed chromosomes are
+  # plotted (natural sort order) - only recommended for genomes with few
+  # contigs/scaffolds. Example for a typical Drosophila assembly:
+  #   chroms: ["X", "2L", "2R", "3L", "3R"]
+  chroms: []
+  formats: ["pdf", "png"]
+
+
+# ------------------------------------------------------------------------------
+runtime:
+  dry_run: false
+  force_overwrite: false

@@ -1,0 +1,219 @@
+---
+title: "HaplotypePCA Pipeline Summary Report"
+date: "`r format(Sys.time(), '%Y-%m-%d %H:%M:%S')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+params:
+  config: "config/pipeline_config.yaml"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+library(data.table)
+library(yaml)
+library(ggplot2)
+`%||%` <- function(a, b) if (is.null(a)) b else a
+```
+
+```{r load-config}
+cfg_path <- params$config
+cfg <- yaml::read_yaml(cfg_path)
+out_dir <- cfg$paths$output_dir
+if (!grepl("^/", out_dir)) out_dir <- normalizePath(file.path(dirname(normalizePath(cfg_path)), out_dir), mustWork = FALSE)
+```
+
+# 1. Overview
+
+This report summarizes a run of the **HaplotypePCA** pipeline, which implements
+the population-genetic and statistical framework described in
+`doc/FullDokumentation.tex`: evolutionary processes generate haplotype-frequency
+changes, which generate covariance among linked SNPs, which produce low-
+dimensional allele-frequency structure, which PCA estimates as latent
+evolutionary trajectories, which are then subjected to formal statistical
+inference.
+
+* Config file: `r cfg_path`
+* Output directory: `r out_dir`
+
+# 2. Input Dimensions and Validation
+
+```{r validation}
+val_report <- file.path(out_dir, "00_validation", "validation_report.txt")
+if (file.exists(val_report)) {
+  cat(paste(readLines(val_report), collapse = "\n"))
+} else {
+  cat("Validation report not found.")
+}
+```
+
+## 2.1 Removed samples
+
+```{r removed-samples}
+rs_path <- file.path(out_dir, "00_validation", "removed_samples.tsv")
+if (file.exists(rs_path)) {
+  knitr::kable(fread(rs_path))
+} else {
+  cat("No removed-samples file found.")
+}
+```
+
+# 3. Filtering Results
+
+```{r filtering}
+filt_summary <- file.path(out_dir, "01_filtered_data", "filtering_summary.tsv")
+if (file.exists(filt_summary)) {
+  knitr::kable(fread(filt_summary))
+} else {
+  cat("Filtering summary not found.")
+}
+```
+
+# 4. Model Configuration and Software Versions
+
+```{r model-config}
+cat(sprintf("Fixed formula: %s\n", cfg$model$fixed_formula))
+cat(sprintf("Random formula: %s\n", cfg$model$random_formula %||% "<none>"))
+cat(sprintf("Focal term(s): %s\n", paste(unlist(cfg$model$focal_term), collapse = ", ")))
+cat(sprintf("Treatment column(s): %s\n", paste(unlist(cfg$samples$treatment_col), collapse = ", ")))
+cat(sprintf("Family: %s\n", cfg$model$family))
+```
+
+
+```{r sw-versions}
+pv_path <- file.path(dirname(out_dir), "logs", "package_versions.csv")
+if (!file.exists(pv_path)) pv_path <- file.path(out_dir, "logs", "package_versions.csv")
+if (file.exists(pv_path)) {
+  knitr::kable(fread(pv_path))
+} else {
+  cat("Package version manifest not found.")
+}
+```
+
+# 5. Window Configurations
+
+```{r windows}
+win_summary <- file.path(out_dir, "03_windows", "windows_summary_by_definition.tsv")
+if (file.exists(win_summary)) {
+  knitr::kable(fread(win_summary))
+} else {
+  cat("Window summary not found.")
+}
+```
+
+# 6. SNP-wise Analysis
+
+```{r snpwise}
+snp_summary <- file.path(out_dir, "02_snp_models", "snpwise_summary.tsv")
+if (file.exists(snp_summary)) {
+  knitr::kable(fread(snp_summary))
+} else {
+  cat("SNP-wise summary not found.")
+}
+```
+
+```{r snpwise-adjusted}
+snp_adj <- file.path(out_dir, "08_multiple_testing", "snpwise_results_adjusted.tsv")
+if (file.exists(snp_adj)) {
+  dt <- fread(snp_adj)
+  n_sig <- sum(dt$p_adj < 0.05, na.rm = TRUE)
+  cat(sprintf("Significant SNPs (adjusted p < 0.05): %d / %d\n", n_sig, nrow(dt)))
+}
+```
+
+# 7. PCA Eigenvalue and Effective Dimensionality Distributions
+
+```{r pca-eigen}
+pca_summary <- file.path(out_dir, "04_pca", "windows_pca_summary.tsv")
+if (file.exists(pca_summary)) {
+  dt <- fread(pca_summary)
+  dt_ok <- dt[status == "ok"]
+  cat(sprintf("Windows successfully analysed: %d / %d\n", nrow(dt_ok), nrow(dt)))
+  if (nrow(dt_ok) > 0) {
+    print(ggplot(dt_ok, aes(x = D_eff)) + geom_histogram(bins = 30, fill = "steelblue") +
+            labs(x = "Effective dimensionality (D_eff)", y = "Number of windows",
+                 title = "Distribution of effective dimensionality across windows") +
+            theme_bw())
+  }
+}
+```
+
+# 8. Model Convergence
+
+```{r convergence}
+if (file.exists(snp_summary)) {
+  dt <- fread(snp_summary)
+  print(dt)
+}
+```
+
+# 9. Significant Windows (PCA-based)
+
+```{r sig-windows}
+pc_adj <- file.path(out_dir, "08_multiple_testing", "pc_model_results_adjusted.tsv")
+if (file.exists(pc_adj)) {
+  dt <- fread(pc_adj)
+  if (nrow(dt) > 0) {
+    n_sig <- sum(dt$p_adj < 0.05, na.rm = TRUE)
+    cat(sprintf("Significant window x PC combinations (adjusted p < 0.05): %d / %d\n", n_sig, nrow(dt)))
+  } else {
+    cat("No PC-model results available.")
+  }
+}
+```
+
+# 10. Bootstrap Stability
+
+```{r bootstrap}
+boot_path <- file.path(out_dir, "06_bootstrap", "bootstrap_stability.tsv")
+if (file.exists(boot_path)) {
+  dt <- fread(boot_path)
+  if (nrow(dt) > 0) {
+    knitr::kable(dt[, .(median_stability = median(stability_median, na.rm = TRUE)), by = pc])
+  } else {
+    cat("Bootstrap stability analysis was not run (disabled in config or no eligible windows).")
+  }
+}
+```
+
+# 11. Permutation Results
+
+```{r permutation}
+perm_path <- file.path(out_dir, "07_permutations", "permutation_results.tsv")
+if (file.exists(perm_path)) {
+  dt <- fread(perm_path)
+  if (nrow(dt) > 0) {
+    cat(sprintf("Windows tested by permutation: %d ; mean empirical p-value: %.4f\n", nrow(dt), mean(dt$p_emp, na.rm = TRUE)))
+  } else {
+    cat("Permutation testing was not run (disabled in config).")
+  }
+}
+```
+
+# 12. Candidate Regions and Overlap Between SNP-wise and PCA-based Analyses
+
+```{r candidate-regions}
+cand_path <- file.path(out_dir, "09_candidate_regions", "candidate_regions.tsv")
+if (file.exists(cand_path)) {
+  dt <- fread(cand_path)
+  if (nrow(dt) > 0) {
+    knitr::kable(dt)
+  } else {
+    cat("No candidate regions identified at the configured significance threshold.")
+  }
+}
+```
+
+# 13. Figures
+
+Figures are available in `10_figures/` alongside this report, including
+Manhattan plots, genomic tracks of effective dimensionality and variance
+explained, scree plots, PC-score trajectories, allele-frequency heatmaps,
+window-size comparisons, bootstrap stability plots, and SNP-wise/PCA overlap
+summaries.
+
+---
+
+*Report generated automatically by HaplotypePCA `shell/12_report.sh`.*

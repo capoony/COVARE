@@ -1,0 +1,6 @@
+old/
+results/
+doc/
+data/
+config/*
+!config/pipeline_config.yaml
