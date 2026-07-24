@@ -1,9 +1,5 @@
 # HaplotypePCA
 
-A modular, reproducible pipeline implementing the population-genetic and
-statistical framework described in
-[`doc/FullDokumentation.tex`](doc/FullDokumentation.tex):
-
 ```
 evolutionary processes
   -> haplotype-frequency changes
@@ -358,9 +354,3 @@ HaplotypePCA/
 ```
 
 ---
-
-## 11. Notes on the old codebase
-
-The `old/` directory contains a prior, exploratory implementation (SLiM
-simulations, ad hoc R scripts) that predates this modular pipeline. It is
-retained for reference but is not used by `shell/main.sh`.
