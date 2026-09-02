@@ -73,7 +73,13 @@ scores_meta <- merge(scores, as.data.table(meta), by.x = "Sample", by.y = id_col
 pc_cols <- grep("^PC[0-9]+$", names(scores), value = TRUE)
 window_ids <- unique(scores$window_id)
 
+# Increase the future.globals.maxSize limit: with many windows/samples, the
+# exported globals (scores_meta, eig, etc.) can comfortably exceed the
+# future package's conservative 500 MiB default. 8 GiB accommodates large
+# genome-wide datasets while still catching genuinely runaway exports.
+options(future.globals.maxSize = 8 * 1024^3)
 plan(multisession, workers = max(1, as.integer(cfg$compute$threads)))
+
 
 fit_window_pc <- function(wid) {
   sub_meta <- scores_meta[window_id == wid]
@@ -112,12 +118,14 @@ fit_window_pc <- function(wid) {
       eigenvalue = if (nrow(eig_row) > 0) eig_row$eigenvalue[1] else NA_real_,
       variance_proportion = if (nrow(eig_row) > 0) eig_row$variance_proportion[1] else NA_real_,
       cumulative_variance = if (nrow(eig_row) > 0) eig_row$cumulative_variance[1] else NA_real_,
-      n_obs = res$n_obs, converged = res$converged,
+      n_obs = res$n_obs, converged = res$converged, is_singular = isTRUE(res$is_singular),
       warning_msg = res$warning_msg %||% NA_character_,
       error_msg = res$error_msg %||% NA_character_,
       focal_term = ts$focal_term,
       estimate = ts$estimate, std_error = ts$std_error,
-      statistic = ts$statistic, p_value = ts$p_value,
+      statistic = ts$statistic, df_denom = ts$df_denom, p_value = ts$p_value,
+      raw_estimate = ts$raw_estimate, raw_std_error = ts$raw_std_error,
+      raw_statistic = ts$raw_statistic, raw_p_value = ts$raw_p_value,
       ci_lower = ci_lo, ci_upper = ci_hi,
       failure_code = ifelse(!is.na(ts$term_failure_code), ts$term_failure_code, res$failure_code %||% NA_character_),
       sign_note = "PC sign is arbitrary; test statistic is sign-invariant; estimate sign shown for interpretation only."

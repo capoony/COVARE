@@ -31,19 +31,33 @@ dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
 
 cran_pkgs <- c(
   "optparse", "yaml", "jsonlite", "data.table", "R.utils",
-  "lme4", "Matrix", "MASS",
+  "lme4", "Matrix", "MASS", "car",
   "ggplot2", "patchwork", "scales", "viridisLite",
-  "vegan", "future.apply",
+  "future.apply",
   "rmarkdown", "knitr"
 )
+
+
 bioc_pkgs <- c("qvalue")
 # glmmTMB is on CRAN but treated separately because it can require compilation.
 cran_pkgs <- c(cran_pkgs, "glmmTMB")
 
+# RhpcBLASctl allows lib_config.R to explicitly cap the number of BLAS/LAPACK
+# threads used per R process (see lib_config.R for the full rationale: on
+# high-core-count machines, uncapped per-worker BLAS threading combined with
+# future.apply-parallel model fitting has been observed to cause segfaults
+# and silently-dropped results). It is OPTIONAL because lib_config.R already
+# applies an environment-variable-based fallback (OMP_NUM_THREADS /
+# OPENBLAS_NUM_THREADS / MKL_NUM_THREADS) that is effective for the most
+# common BLAS backends (OpenBLAS, MKL) without requiring this package; its
+# absence must not block the pipeline.
+cran_pkgs <- c(cran_pkgs, "RhpcBLASctl")
+
 # qvalue (Storey q-values) is OPTIONAL: lib_fdr.R automatically falls back to
 # Benjamini-Hochberg with a warning if it is not installed, so its absence
 # must not block the pipeline.
-optional_pkgs <- c("qvalue")
+optional_pkgs <- c("qvalue", "RhpcBLASctl")
+
 
 all_pkgs <- c(cran_pkgs, bioc_pkgs)
 

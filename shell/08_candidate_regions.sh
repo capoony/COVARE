@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 10_candidate_regions.sh
+# 08_candidate_regions.sh
 #
-# Stage 09: Candidate region integration. Wraps R/run_candidate_regions.R.
+# Stage 08: Candidate region integration. Wraps R/run_candidate_regions.R.
+
 #
 # Arguments:
 #   --config <file>   Path to pipeline_config.yaml (required)

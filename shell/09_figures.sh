@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 11_figures.sh
+# 09_figures.sh
 #
-# Stage 10: Figure generation. Wraps R/run_figures.R.
+# Stage 09: Figure generation. Wraps R/run_figures.R.
+
 #
 # Arguments:
 #   --config <file>   Path to pipeline_config.yaml (required)

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 09_multiple_testing.sh
+# 07_multiple_testing.sh
 #
-# Stage 08: Multiple-testing correction. Wraps R/run_multiple_testing.R.
+# Stage 07: Multiple-testing correction. Wraps R/run_multiple_testing.R.
 #
+
 # Arguments:
 #   --config <file>   Path to pipeline_config.yaml (required)
 #

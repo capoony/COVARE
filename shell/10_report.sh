@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 12_report.sh
+# 10_report.sh
 #
-# Stage 12: Final summary report generation. Wraps R/render_report.R, which
+# Stage 10: Final summary report generation. Wraps R/render_report.R, which
 # renders R/run_report.Rmd to HTML using rmarkdown.
 #
 # Arguments:

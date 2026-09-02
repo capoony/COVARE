@@ -2,7 +2,8 @@
 # ==============================================================================
 # run_candidate_regions.R
 #
-# Stage 09: Comparison between SNP-wise and PCA-based results, and candidate
+# Stage 08: Comparison between SNP-wise and PCA-based results, and candidate
+
 # region integration.
 #
 # Merges adjacent significant windows (per window-definition AND per
@@ -36,20 +37,22 @@ opt <- parse_args(OptionParser(option_list = option_list))
 if (is.null(opt$config)) stop("Usage error: --config is required.", call. = FALSE)
 
 cfg <- load_pipeline_config(opt$config)
-mt_dir <- file.path(cfg$paths$output_dir, "08_multiple_testing")
-out_dir <- file.path(cfg$paths$output_dir, "09_candidate_regions")
+mt_dir <- file.path(cfg$paths$output_dir, "06_multiple_testing")
+out_dir <- file.path(cfg$paths$output_dir, "07_candidate_regions")
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
 alpha <- opt$alpha
-cat("=== HaplotypePCA :: Stage 09 - Candidate region integration ===\n")
+cat("=== HaplotypePCA :: Stage 08 - Candidate region integration ===\n")
+
 cat(sprintf("Significance threshold (adjusted p): %.4f\n", alpha))
 
 snp_path <- file.path(mt_dir, "snpwise_results_adjusted.tsv")
 pc_path <- file.path(mt_dir, "pc_model_results_adjusted.tsv")
 
 if (!file.exists(snp_path) || !file.exists(pc_path)) {
-  stop("Input error: adjusted results not found. Run stage 08 (multiple testing) first.", call. = FALSE)
+  stop("Input error: adjusted results not found. Run stage 07 (multiple testing) first.", call. = FALSE)
 }
+
 
 snp_dt <- fread(snp_path)
 pc_dt <- fread(pc_path)
@@ -174,5 +177,6 @@ cat(sprintf("Candidate regions identified: %d\n", nrow(regions_full)))
 cat("Classification summary:\n")
 print(table(regions_full$snp_overlap_class, regions_full$dimensionality_class))
 
-cat("Stage 09 complete. Output:", out_dir, "\n")
+cat("Stage 08 complete. Output:", out_dir, "\n")
 quit(status = 0)
+

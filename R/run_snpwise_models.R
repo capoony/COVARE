@@ -77,6 +77,11 @@ if (family %in% c("binomial", "betabinomial") && !use_weights) {
       "      inference, supply a weight/depth matrix and set use_weights_as_denominator: true.\n")
 }
 
+# Increase the future.globals.maxSize limit: with many SNPs/samples, the
+# exported globals (af_mat, w_mat, meta_df, etc.) can comfortably exceed the
+# future package's conservative 500 MiB default. 8 GiB accommodates large
+# genome-wide datasets while still catching genuinely runaway exports.
+options(future.globals.maxSize = 8 * 1024^3)
 plan(multisession, workers = max(1, as.integer(cfg$compute$threads)))
 set.seed(cfg$compute$seed)
 
@@ -127,13 +132,15 @@ results_dt <- rbindlist(lapply(seq_len(n_snp), function(i) {
   data.table(
     CHROM = af$CHROM_[i], POS = af$POS_[i],
     SNP_ID = if (!is.null(af$SNP_ID)) af$SNP_ID[i] else NA_character_,
-    n_obs = r$n_obs, converged = r$converged,
+    n_obs = r$n_obs, converged = r$converged, is_singular = isTRUE(r$is_singular),
     warning_msg = r$warning_msg %||% NA_character_,
     error_msg = r$error_msg %||% NA_character_,
     model_family = r$model_family,
     focal_term = ts$focal_term,
     estimate = ts$estimate, std_error = ts$std_error, statistic = ts$statistic,
-    p_value = ts$p_value,
+    df_denom = ts$df_denom, p_value = ts$p_value,
+    raw_estimate = ts$raw_estimate, raw_std_error = ts$raw_std_error,
+    raw_statistic = ts$raw_statistic, raw_p_value = ts$raw_p_value,
     failure_code = ifelse(!is.na(ts$term_failure_code), ts$term_failure_code, r$failure_code %||% NA_character_)
   )
 }))

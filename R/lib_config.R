@@ -9,6 +9,85 @@ suppressWarnings(suppressMessages({
   library(yaml)
 }))
 
+# ------------------------------------------------------------------------------
+# Cap data.table's internal OpenMP thread pool to a small, fixed number.
+#
+# On very high-core-count machines (e.g. the 256-core server this pipeline is
+# frequently run on), data.table's internal OpenMP-parallel operations - most
+# notably merge()/`[.data.table` joins (bmerge()) - have been observed to
+# segfault ("realloc(): invalid pointer", "*** stack smashing detected ***",
+# or a bare SIGSEGV inside bmerge(), followed by R aborting with "Fehler:
+# Keine weiteren Fehler-Behandler verfuegbar (rekursive Fehler?)" / "no more
+# error handlers available (recursive errors?)"). This is a known class of
+# data.table/OpenMP thread-oversubscription bug, and is made much worse in
+# this pipeline because compute.threads (used for
+# future.apply::plan(multisession, workers = ...)) is entirely independent of
+# data.table's own internal thread pool: a stage that runs a large parallel
+# future_lapply() step (e.g. run_pc_models.R, run_snpwise_models.R,
+# run_pca_windows.R) and THEN performs a data.table merge() on the collected
+# results (e.g. merging window annotations back onto per-window model
+# results) can crash R entirely - even though the parallel modeling step
+# itself already completed successfully - losing all in-memory results for
+# that stage.
+#
+# Restricting data.table to a small, fixed number of threads (max 4) avoids
+# the crash while keeping fread()/merge() reasonably fast. This is applied
+# ONCE here, at lib_config.R source time (every pipeline stage sources this
+# file via load_pipeline_config()), so all stages are protected without
+# needing a per-script fix; see also the narrower, pre-existing version of
+# this same workaround previously present only in run_figures.R.
+# ------------------------------------------------------------------------------
+if (requireNamespace("data.table", quietly = TRUE)) {
+  suppressWarnings(data.table::setDTthreads(threads = min(4L, max(1L, data.table::getDTthreads(verbose = FALSE)))))
+}
+
+# ------------------------------------------------------------------------------
+# Cap BLAS/LAPACK's internal thread pool to 1 thread per process.
+#
+# run_pc_models.R / run_snpwise_models.R / run_pca_windows.R all use
+# future.apply::future_lapply() with plan(multisession, workers =
+# compute$threads) to fit MANY models (lme4::lmer/glmer, stats::svd(), etc.)
+# in parallel, one model per worker PROCESS. Each of those worker processes
+# is a completely separate R session that, by default, still uses a
+# multi-threaded BLAS/LAPACK library (e.g. OpenBLAS) for its own internal
+# linear-algebra calls - and a multi-threaded BLAS defaults to spawning
+# roughly as many internal threads as there are CPU cores on the machine.
+#
+# On a high-core-count machine (e.g. 256 cores), this means EVERY worker
+# process independently tries to use ~256 BLAS threads for what are tiny
+# per-SNP/per-window model fits, causing massive thread oversubscription
+# (compute$threads workers x ~256 BLAS threads each). This has been observed
+# to crash R with repeated low-level "*** caught segfault ***" /
+# "address ... cause 'memory not mapped'" errors from deep inside the
+# optimizer/BLAS call stack, DURING the parallel model-fitting step itself
+# (i.e. before the later data.table merge() crash the pipeline log
+# reports) - and, critically, any window/SNP whose worker segfaults this way
+# has its result SILENTLY LOST (future_lapply cannot recover a result from a
+# crashed worker), which is very likely the direct cause of unexplained gaps
+# in the PCA-window Manhattan plots even after model refitting: many
+# genomic windows quietly never produced ANY result row at all, rather than
+# an NA'd-out "unreliable fit" row.
+#
+# Restricting BLAS/LAPACK to a single thread per worker process (each worker
+# process still runs in parallel with the others, so the OUTER
+# compute$threads-way parallelism is unaffected) eliminates this
+# oversubscription. This is applied via both the standard OMP_NUM_THREADS /
+# OPENBLAS_NUM_THREADS / MKL_NUM_THREADS environment variables (inherited by
+# the future::multisession worker processes, which are freshly-spawned R
+# sessions) and, if available, RhpcBLASctl::blas_set_num_threads() /
+# omp_set_num_threads() for the current (parent) session itself.
+# ------------------------------------------------------------------------------
+Sys.setenv(OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1",
+           OMP_THREAD_LIMIT = "1", VECLIB_MAXIMUM_THREADS = "1", NUMEXPR_NUM_THREADS = "1")
+if (requireNamespace("RhpcBLASctl", quietly = TRUE)) {
+  tryCatch({
+    RhpcBLASctl::blas_set_num_threads(1)
+    RhpcBLASctl::omp_set_num_threads(1)
+  }, error = function(e) NULL)
+}
+
+
+
 #' Load and validate the pipeline configuration file.
 #' @param path path to the YAML config file
 #' @param base_dir directory relative to which relative paths are resolved
@@ -124,18 +203,8 @@ load_pipeline_config <- function(path, base_dir = NULL) {
     pc_selection = list(strategy = "cumulative_variance", n_pcs = 2, cum_var_threshold = 0.8)
   ), cfg$pca %||% list())
 
-  # --- bootstrap ---
-  cfg$bootstrap <- modifyList(list(
-    enabled = FALSE, n_boot = 200, eigenvalue_ratio_threshold = 1.2, seed = 1
-  ), cfg$bootstrap %||% list())
-
-  # --- permutation ---
-  cfg$permutation <- modifyList(list(
-    enabled = FALSE, n_perm = 200, permute_variable = "Treatment",
-    block_variable = "Replicate", seed = 1
-  ), cfg$permutation %||% list())
-
   # --- multiple_testing ---
+
   cfg$multiple_testing <- modifyList(list(method = "BH"), cfg$multiple_testing %||% list())
 
   # --- compute ---

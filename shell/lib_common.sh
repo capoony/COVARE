@@ -215,9 +215,10 @@ create_output_dirs() {
   local root="$1"
   local sub
   for sub in 00_validation 01_filtered_data 02_snp_models 03_windows 04_pca \
-             05_pc_models 06_bootstrap 07_permutations 08_multiple_testing \
-             09_candidate_regions 10_figures 11_reports logs; do
+             05_pc_models 06_multiple_testing 07_candidate_regions \
+             08_figures 09_reports logs; do
     mkdir -p "${root}/${sub}"
+
   done
 }
 

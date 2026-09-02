@@ -36,12 +36,11 @@ used for all statistical analysis (`lme4`, `glmmTMB`), PCA/SVD, and plotting
 | 04 | Window definition | `shell/04_define_windows.sh` | Fixed physical (bp) and fixed SNP-count windows |
 | 05 | PCA per window | `shell/05_pca_windows.sh` | Centered (unscaled) SVD, eigenvalues, D_eff, D_norm |
 | 06 | PC-score models | `shell/06_pc_models.sh` | Gaussian mixed models fitted to selected PC scores |
-| 07 | Bootstrap/stability | `shell/07_bootstrap_stability.sh` | *Optional* — SNP-resample bootstrap, Procrustes/axis correlation |
-| 08 | Permutation tests | `shell/08_permutations.sh` | *Optional* — full PCA+model re-fit per permutation |
-| 09 | Multiple testing | `shell/09_multiple_testing.sh` | BH or Storey q-value, stratified per test family |
-| 10 | Candidate regions | `shell/10_candidate_regions.sh` | Merges significant windows; SNP-wise vs. PCA overlap classification |
-| 11 | Figures | `shell/11_figures.sh` | Manhattan plots, genomic tracks, scree plots, heatmaps, etc. |
-| 12 | Report | `shell/12_report.sh` | Renders `R/run_report.Rmd` to HTML |
+| 07 | Multiple testing | `shell/07_multiple_testing.sh` | BH or Storey q-value, stratified per test family |
+| 08 | Candidate regions | `shell/08_candidate_regions.sh` | Merges significant windows; SNP-wise vs. PCA overlap classification |
+| 09 | Figures | `shell/09_figures.sh` | Manhattan plots, genomic tracks, scree plots, heatmaps, etc. |
+| 10 | Report | `shell/10_report.sh` | Renders `R/run_report.Rmd` to HTML |
+
 
 All stages are restartable: each writes a completion marker under
 `<output_dir>/logs/.stage_complete_NN`, and `main.sh` skips already-completed
@@ -53,7 +52,8 @@ stages unless `--force` is given.
 
 * R (>= 4.0) with packages: `optparse`, `yaml`, `jsonlite`, `data.table`,
   `R.utils`, `lme4`, `glmmTMB`, `Matrix`, `MASS`, `ggplot2`, `patchwork`,
-  `scales`, `viridisLite`, `vegan`, `future.apply`, `rmarkdown`, `knitr`.
+  `scales`, `viridisLite`, `future.apply`, `rmarkdown`, `knitr`.
+
   Optional: `qvalue` (Bioconductor) for Storey q-values — the pipeline
   automatically falls back to Benjamini-Hochberg with a warning if it is
   not installed.
@@ -89,12 +89,12 @@ bash shell/main.sh --config test/config/test_config.yaml --install-deps
 Open the final report:
 
 ```bash
-xdg-open test/results/11_reports/pipeline_summary_report.html
+xdg-open test/results/09_reports/pipeline_summary_report.html
 ```
 
 Typical runtime for the test dataset (3 chromosomes, ~900 SNPs, 87 windows,
-32 samples): under 3 minutes on 4 threads, most of which is spent in the
-optional permutation stage.
+32 samples): a few minutes on 4 threads.
+
 
 ---
 
@@ -161,8 +161,8 @@ sections:
 * `windows` — one or more physical (bp) and/or SNP-count window definitions.
 * `pca` — scaling flag (default `false`, per the source document) and PC
   selection strategy.
-* `bootstrap` / `permutation` — optional, computationally intensive stages.
 * `multiple_testing` — BH or qvalue.
+
 * `compute` — thread count and random seed.
 * `plotting` — chromosome order and output formats.
 * `runtime` — default dry-run / force-overwrite behaviour.
@@ -253,14 +253,13 @@ results/  (or test/results/ for the test run)
 ├── 03_windows/            windows.tsv (all enumerated windows + stats)
 ├── 04_pca/                windows_pca_summary.tsv, eigenvalues_long.tsv, pc_scores_long.tsv
 ├── 05_pc_models/          pc_model_results.tsv (Gaussian models on PC scores)
-├── 06_bootstrap/          bootstrap_stability.tsv (optional)
-├── 07_permutations/       permutation_results.tsv (optional)
-├── 08_multiple_testing/   *_adjusted.tsv (BH/qvalue-corrected p-values)
-├── 09_candidate_regions/  candidate_regions.tsv (merged, classified regions)
-├── 10_figures/            Manhattan plots, genomic tracks, scree plots, heatmaps, etc.
-├── 11_reports/            pipeline_summary_report.html
+├── 06_multiple_testing/   *_adjusted.tsv (BH/qvalue-corrected p-values)
+├── 07_candidate_regions/  candidate_regions.tsv (merged, classified regions)
+├── 08_figures/            Manhattan plots, genomic tracks, scree plots, heatmaps, etc.
+├── 09_reports/            pipeline_summary_report.html
 └── logs/                  main_*.log, package_versions.csv, sessionInfo.txt, stage markers
 ```
+
 
 Every stage produces both machine-readable long-format tables (`*.tsv`) and,
 where applicable, compact summary tables suitable for manuscript figures.
@@ -281,27 +280,57 @@ document does not specify every implementation detail:
   proper count formulation `cbind(successes, failures)` is used; otherwise
   the pipeline falls back to treating the frequency as a continuous
   quasi-proportion response, with an explicit warning.
-* **Model family dispatch**: gaussian/binomial with random effects use
-  `lme4::lmer`/`glmer`; quasibinomial always uses fixed-effects-only
-  `stats::glm` (no mixed-model equivalent exists in `lme4`); beta-binomial
-  uses `glmmTMB::glmmTMB`.
-* **lmer p-values**: `lme4::lmer` coefficient tables have no p-value column;
-  the pipeline computes a conservative Wald p-value via the normal
-  approximation `2 * pnorm(-|t|)`.
+* **Model family dispatch**: gaussian random-effects models use
+  `lmerTest::lmer` (see "Small-sample inference" below); binomial with
+  random effects uses `lme4::glmer`; quasibinomial always uses
+  fixed-effects-only `stats::glm` (no mixed-model equivalent exists in
+  `lme4`); beta-binomial uses `glmmTMB::glmmTMB`.
+* **Small-sample inference (Satterthwaite / LRT), and why**: Evolve-and-
+  Resequence designs commonly have very few residual/random-effect degrees
+  of freedom (e.g. n=6: 3 replicates x 2 generations). A plain
+  `lme4::lmer()` Wald t-statistic is evaluated against a normal (z)
+  reference distribution (i.e. implicitly infinite denominator df), which
+  is severely anti-conservative at such small sample sizes and can produce
+  artefactually "ridiculously small" (numerically underflowed) p-values
+  that are a modeling artefact, not genuine evidence of extreme
+  significance. To fix this consistently (without an inconsistent per-row
+  fallback that would make results across SNPs/windows incomparable):
+    - **Gaussian mixed models** (all PC-score models, and gaussian
+      SNP-wise models) are fit via `lmerTest::lmer()` instead of
+      `lme4::lmer()`. This computes a **Satterthwaite** denominator-degrees-
+      -of-freedom approximation for every fixed-effect coefficient,
+      applied uniformly to every fitted model. Satterthwaite (rather than
+      Kenward-Roger) is used because it is fast enough to apply
+      genome-wide (Kenward-Roger's O(p^3) small-sample bias correction is
+      not computationally feasible at that scale), and is nearly
+      indistinguishable from Kenward-Roger in accuracy for realistic
+      mixed-model designs (Luke, *Behav Res* 2017). The resulting
+      denominator df is reported per test in the `df_denom` output column.
+    - **Binomial mixed models** (`lme4::glmer`) have no Satterthwaite/
+      Kenward-Roger equivalent (these are normal-theory LMM results), so a
+      likelihood-ratio test (dropping the focal term and comparing
+      -2*log-likelihoods via a chi-squared test) is used instead, applied
+      uniformly to every fitted model.
+  - **Singular fits are NOT discarded.** A "singular fit" (a random-effect
+    variance component estimated at its zero boundary; see
+    `lme4::isSingular()`) is a real, statistically valid outcome of
+    small-sample designs, not a numerical error, and is common with few
+    groups/observations per random-effect level. It is flagged for
+    transparency via the `is_singular` output column (and
+    `failure_code = "singular_fit"`), but its
+    Satterthwaite-adjusted/LRT-based estimate/std_error/statistic/p_value
+    are still reported (never NA'd out), since the Satterthwaite/LRT
+    approach reacts correctly to the boundary condition on its own.
+    Discarding these rows would create differential missingness across
+    SNPs/windows, biasing downstream comparisons. Only genuine
+    **non-convergence** (`converged = FALSE`, i.e. the optimizer itself
+    failed) still results in the estimate/std_error/statistic/p_value
+    being set to `NA`, since such a fit is not interpretable at all.
 * **PC sign is arbitrary**: hypothesis tests use the (sign-invariant) t/z
   statistic; the coefficient sign is retained for interpretation only and
   flagged accordingly in output tables.
-* **Permutation unit**: whole replicate populations (blocks) are permuted,
-  not individual repeated observations, preserving within-replicate temporal
-  structure. The synthetic test dataset therefore uses treatment-specific
-  (non-crossed) replicate identifiers, matching standard E&R experimental
-  design.
-* **Bootstrap comparison method**: per-axis correlation is used when
-  adjacent eigenvalues are well separated (ratio >=
-  `bootstrap.eigenvalue_ratio_threshold`, default 1.2); otherwise Procrustes
-  analysis of the joint retained subspace is used, since PC order may switch
-  when eigenvalues are close.
 * **Missing data**: complete-case filtering is the default at both the SNP
+
   level (global filtering stage) and the window level (any SNP row with a
   missing value within a window is dropped before PCA).
 
@@ -320,12 +349,11 @@ document does not specify every implementation detail:
 | `04_pca/eigenvalues_long.tsv` | One row per window x PC: eigenvalue, variance proportion, cumulative variance |
 | `04_pca/pc_scores_long.tsv` | One row per window x sample: PC scores |
 | `05_pc_models/pc_model_results.tsv` | One row per window x PC: model results (see above) |
-| `06_bootstrap/bootstrap_stability.tsv` | Stability (median + CI) per window x PC/subspace |
-| `07_permutations/permutation_results.tsv` | Observed statistic, empirical p-value per window |
-| `08_multiple_testing/*_adjusted.tsv` | Same tables with an added `p_adj` column |
-| `09_candidate_regions/candidate_regions.tsv` | Merged significant regions with SNP-overlap and dimensionality classification |
-| `10_figures/*` | All figures in the configured formats (PDF/PNG) |
-| `11_reports/pipeline_summary_report.html` | Final consolidated HTML report |
+| `06_multiple_testing/*_adjusted.tsv` | Same tables with an added `p_adj` column |
+| `07_candidate_regions/candidate_regions.tsv` | Merged significant regions with SNP-overlap and dimensionality classification |
+| `08_figures/*` | All figures in the configured formats (PDF/PNG) |
+| `09_reports/pipeline_summary_report.html` | Final consolidated HTML report |
+
 
 ---
 
@@ -338,7 +366,8 @@ HaplotypePCA/
 ├── shell/                          # Bash orchestration
 │   ├── main.sh                    # master orchestrator
 │   ├── lib_common.sh              # logging, stage markers, config parsing
-│   ├── 00_check_dependencies.sh ... 12_report.sh
+│   ├── 00_check_dependencies.sh ... 10_report.sh
+
 │   └── make_test_data.sh
 ├── R/                              # R analysis scripts and libraries
 │   ├── lib_config.R, lib_io.R, lib_windows.R, lib_pca.R, lib_models.R, lib_fdr.R

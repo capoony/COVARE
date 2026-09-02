@@ -115,7 +115,8 @@ if (file.exists(snp_summary)) {
 ```
 
 ```{r snpwise-adjusted}
-snp_adj <- file.path(out_dir, "08_multiple_testing", "snpwise_results_adjusted.tsv")
+snp_adj <- file.path(out_dir, "06_multiple_testing", "snpwise_results_adjusted.tsv")
+
 if (file.exists(snp_adj)) {
   dt <- fread(snp_adj)
   n_sig <- sum(dt$p_adj < 0.05, na.rm = TRUE)
@@ -152,7 +153,7 @@ if (file.exists(snp_summary)) {
 # 9. Significant Windows (PCA-based)
 
 ```{r sig-windows}
-pc_adj <- file.path(out_dir, "08_multiple_testing", "pc_model_results_adjusted.tsv")
+pc_adj <- file.path(out_dir, "06_multiple_testing", "pc_model_results_adjusted.tsv")
 if (file.exists(pc_adj)) {
   dt <- fread(pc_adj)
   if (nrow(dt) > 0) {
@@ -164,38 +165,10 @@ if (file.exists(pc_adj)) {
 }
 ```
 
-# 10. Bootstrap Stability
-
-```{r bootstrap}
-boot_path <- file.path(out_dir, "06_bootstrap", "bootstrap_stability.tsv")
-if (file.exists(boot_path)) {
-  dt <- fread(boot_path)
-  if (nrow(dt) > 0) {
-    knitr::kable(dt[, .(median_stability = median(stability_median, na.rm = TRUE)), by = pc])
-  } else {
-    cat("Bootstrap stability analysis was not run (disabled in config or no eligible windows).")
-  }
-}
-```
-
-# 11. Permutation Results
-
-```{r permutation}
-perm_path <- file.path(out_dir, "07_permutations", "permutation_results.tsv")
-if (file.exists(perm_path)) {
-  dt <- fread(perm_path)
-  if (nrow(dt) > 0) {
-    cat(sprintf("Windows tested by permutation: %d ; mean empirical p-value: %.4f\n", nrow(dt), mean(dt$p_emp, na.rm = TRUE)))
-  } else {
-    cat("Permutation testing was not run (disabled in config).")
-  }
-}
-```
-
-# 12. Candidate Regions and Overlap Between SNP-wise and PCA-based Analyses
+# 10. Candidate Regions and Overlap Between SNP-wise and PCA-based Analyses
 
 ```{r candidate-regions}
-cand_path <- file.path(out_dir, "09_candidate_regions", "candidate_regions.tsv")
+cand_path <- file.path(out_dir, "07_candidate_regions", "candidate_regions.tsv")
 if (file.exists(cand_path)) {
   dt <- fread(cand_path)
   if (nrow(dt) > 0) {
@@ -206,14 +179,14 @@ if (file.exists(cand_path)) {
 }
 ```
 
-# 13. Figures
+# 11. Figures
 
-Figures are available in `10_figures/` alongside this report, including
+Figures are available in `08_figures/` alongside this report, including
 Manhattan plots, genomic tracks of effective dimensionality and variance
 explained, scree plots, PC-score trajectories, allele-frequency heatmaps,
-window-size comparisons, bootstrap stability plots, and SNP-wise/PCA overlap
-summaries.
+window-size comparisons, and SNP-wise/PCA overlap summaries.
 
 ---
 
-*Report generated automatically by HaplotypePCA `shell/12_report.sh`.*
+*Report generated automatically by HaplotypePCA `shell/10_report.sh`.*
+

@@ -17,12 +17,10 @@
 #   04 define_windows        - genomic window definition (physical + SNP-count)
 #   05 pca_windows           - PCA within each genomic window
 #   06 pc_models             - statistical models fitted to PC scores
-#   07 bootstrap_stability   - PCA stability / bootstrap (optional)
-#   08 permutations          - permutation tests (optional)
-#   09 multiple_testing      - multiple-testing correction
-#   10 candidate_regions     - SNP-wise vs PCA-based integration
-#   11 figures               - publication-ready figures
-#   12 report                - final HTML summary report
+#   07 multiple_testing      - multiple-testing correction
+#   08 candidate_regions     - SNP-wise vs PCA-based integration
+#   09 figures               - publication-ready figures
+#   10 report                - final HTML summary report
 #
 # Usage:
 #   shell/main.sh --config <pipeline_config.yaml> [options]
@@ -48,7 +46,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib_common.sh"
 
 usage() {
-  sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,42p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 CONFIG=""
@@ -121,7 +119,7 @@ fi
 # ------------------------------------------------------------------------------
 # Stage table: id -> (name, script, args...)
 # ------------------------------------------------------------------------------
-declare -a STAGE_IDS=(00 01 02 03 04 05 06 07 08 09 10 11 12)
+declare -a STAGE_IDS=(00 01 02 03 04 05 06 07 08 09 10)
 declare -A STAGE_NAMES=(
   [00]="check_dependencies"
   [01]="validate_input"
@@ -130,12 +128,10 @@ declare -A STAGE_NAMES=(
   [04]="define_windows"
   [05]="pca_windows"
   [06]="pc_models"
-  [07]="bootstrap_stability"
-  [08]="permutations"
-  [09]="multiple_testing"
-  [10]="candidate_regions"
-  [11]="figures"
-  [12]="report"
+  [07]="multiple_testing"
+  [08]="candidate_regions"
+  [09]="figures"
+  [10]="report"
 )
 declare -A STAGE_SCRIPTS=(
   [00]="${SCRIPT_DIR}/00_check_dependencies.sh"
@@ -145,12 +141,10 @@ declare -A STAGE_SCRIPTS=(
   [04]="${SCRIPT_DIR}/04_define_windows.sh"
   [05]="${SCRIPT_DIR}/05_pca_windows.sh"
   [06]="${SCRIPT_DIR}/06_pc_models.sh"
-  [07]="${SCRIPT_DIR}/07_bootstrap_stability.sh"
-  [08]="${SCRIPT_DIR}/08_permutations.sh"
-  [09]="${SCRIPT_DIR}/09_multiple_testing.sh"
-  [10]="${SCRIPT_DIR}/10_candidate_regions.sh"
-  [11]="${SCRIPT_DIR}/11_figures.sh"
-  [12]="${SCRIPT_DIR}/12_report.sh"
+  [07]="${SCRIPT_DIR}/07_multiple_testing.sh"
+  [08]="${SCRIPT_DIR}/08_candidate_regions.sh"
+  [09]="${SCRIPT_DIR}/09_figures.sh"
+  [10]="${SCRIPT_DIR}/10_report.sh"
 )
 
 resolve_stage_id() {
@@ -214,6 +208,6 @@ done
 
 log_info "=============================================================="
 log_info " HaplotypePCA pipeline completed successfully."
-log_info " Final report: ${OUTPUT_DIR}/11_reports/pipeline_summary_report.html"
+log_info " Final report: ${OUTPUT_DIR}/09_reports/pipeline_summary_report.html"
 log_info "=============================================================="
 exit 0
