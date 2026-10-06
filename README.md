@@ -27,7 +27,7 @@ orchestration, dependency/logging/restart logic; R does all statistics
 (`lme4`, `lmerTest`, `glmmTMB`), PCA/SVD and plotting (`ggplot2`).
 Python is only needed for optional helpers outside the core stages
 (`scripts/sync2AF.py` SYNC→AF/depth conversion; SLiM input builders
-under `shell/simulations/`).
+under `datapaper/shell/simulations/`).
 
 Conceptually the workflow (Fig. 1 of the paper) is:
 
@@ -79,7 +79,7 @@ resume or single-stage runs.
 * Bash >= 4 (associative arrays used in `main.sh`).
 * Standard Unix tools: `gzip`, `awk`.
 * Python (>= 3) only for optional converters outside the core pipeline
-  (`scripts/sync2AF.py` SYNC→AF/depth conversion; `shell/simulations/…`
+  (`scripts/sync2AF.py` SYNC→AF/depth conversion; `datapaper/shell/simulations/…`
   SLiM input builders).
 
 Dependencies are checked/installed automatically by stage 00:
@@ -130,16 +130,14 @@ samples): a few minutes on a few threads.
 
 `config/pipeline_config.yaml` is a fully documented **template with
 placeholder paths** (`/path/to/your/...`) — edit it for your dataset.
-Ready-to-run configs for the bundled empirical datasets live under
-`results/EmiricalAnalyses/config/` (e.g. `tobler_2014_config.yaml`,
-`martins_2014_config.yaml`, `barghi_2017_config.yaml`,
-`pristionchus_2025_config.yaml`), with input data under `data/`
-(`data/Tobler_2014/`, `data/Barghi_2017/`, `data/Martins_2014/`,
-`data/pristionchus_2025/`, `data/RecombinationMap/`). Or run all bundled
-empirical analyses at once:
+
+The empirical and simulation analyses of the data paper (Tobler 2014
+thermal selection; SLiM localization and D_eff benchmarks) are bundled
+separately under `datapaper/` — see `datapaper/README.md`; their guided
+entry point is:
 
 ```bash
-bash shell/EmpiricalAnalyses/run_all_datasets.sh --install-deps
+bash datapaper/shell/main.sh --help
 ```
 
 To analyse your own dataset, copy the example config and edit the paths and
@@ -284,7 +282,7 @@ allele frequency as a continuous [0, 1] proportion.
 ## 7. Output structure
 
 ```
-results/  (whatever `paths.output_dir` points at)
+<output_dir>/  (whatever `paths.output_dir` points at)
 ├── 00_validation/        validation_report.txt, missingness tables, removed samples
 ├── 01_filtered_data/      filtering_report.txt, removed_snps.tsv, filtered_data.rds
 ├── 02_snp_models/         snpwise_results.tsv (per-SNP GLM/GLMM results)
@@ -490,22 +488,19 @@ for interpretation:
 COVARE_project/
 ├── config/
 │   └── pipeline_config.yaml       # documented configuration template
-├── shell/                          # Bash orchestration
+├── shell/                          # Bash orchestration (core pipeline)
 │   ├── main.sh                    # master orchestrator
 │   ├── lib_common.sh              # logging, stage markers, config parsing
-│   ├── 00_check_dependencies.sh ... 10_report.sh
-│   ├── EmpiricalAnalyses/         # bundled empirical-dataset runners
-│   └── simulations/               # SLiM simulation + validation bundles
+│   └── 00_check_dependencies.sh ... 10_report.sh
 ├── R/                              # R analysis scripts and libraries
 │   ├── lib_config.R, lib_io.R, lib_windows.R, lib_pca.R, lib_models.R, lib_fdr.R
 │   ├── run_validate_input.R ... run_figures.R
 │   ├── render_report.R, run_report.Rmd
 │   └── make_synthetic_dataset.R   # synthetic end-to-end test-data generator
-├── data/                           # bundled example datasets (Tobler_2014,
-│                                   # Barghi_2017, Martins_2014, …)
-├── doc/                            # theory/manuscript drafts (legacy docs;
-│                                   # the paper text governs interpretation)
-└── results/                        # pipeline output (created at runtime)
+├── scripts/                        # optional converters (sync2AF.py)
+└── datapaper/                      # data-paper analyses and materials
+    ├── shell/main.sh              #   guided entry point (empirical + simulation)
+    └── README.md                  #   layout of the data-paper bundle
 ```
 
 ---

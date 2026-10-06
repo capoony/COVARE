@@ -1,5 +1,7 @@
 old/
-datapaper/
-!datapaper/README.md
-!datapaper/shell
 logs/
+
+datapaper/*
+!datapaper/README.md
+!datapaper/shell/
+!datapaper/shell/**
