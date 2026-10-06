@@ -1,0 +1,266 @@
+// Simplified SLiM simulation for experimental evolution
+// Single 2 Mb chromosome, one beneficial SNP from center region
+// Extended burn-in: Ne=10000 for 100000 generations
+
+initialize() {
+    // Command-line parameters
+    if (!exists("NE")) defineConstant("NE", 1000);              // Target population size for selection
+    if (!exists("REGIME")) defineConstant("REGIME", "control"); // control or selected
+    if (!exists("REPLICATE")) defineConstant("REPLICATE", 0);   // 0=founder, 1-10=replicates
+    if (!exists("RECOMB_RATE")) defineConstant("RECOMB_RATE", 1e-8); // Recombination rate
+    if (!exists("SELECTION_COEFF")) defineConstant("SELECTION_COEFF", 0.05); // Selection coefficient
+    if (!exists("TARGET_AF")) defineConstant("TARGET_AF", 0.1);  // Target allele frequency for beneficial SNP
+    if (!exists("OUTDIR")) defineConstant("OUTDIR", "/media/inter/mkapun/projects/HaplotypePCA/datapaper/results/simulations/SimParSpace/parameter_sweep");
+    
+    // Seed handling
+    if (REPLICATE == 0) {
+        setSeed(42);  // Fixed seed for founder
+        defineConstant("REPLICATE_SEED", 42);
+    } else {
+        // Fixed seed for beneficial SNP selection (same SNP across ALL Ne and replicates)
+        setSeed(100);
+        // Unique seed for evolution phase (Ne + replicate specific)
+        defineConstant("REPLICATE_SEED", 42 + asInteger(NE/100) + 100 * REPLICATE);
+    }
+    
+    // Simulation parameters
+    defineConstant("FOUNDER_NE", 1000);      // Founder Ne
+    defineConstant("CHR_LENGTH", 2e6);       // 2 Mb chromosome
+    defineConstant("BURNIN_GENS", 10000);    // 10k generations burn-in
+    defineConstant("SELECTION_GENS", 100);   // 100 generations under selection
+    defineConstant("CENTER_POS", asInteger(CHR_LENGTH / 2)); // Center of chromosome
+    
+    // Mutation rate depends on phase:
+    // Founder: theta = 0.005 per site -> mu = theta/(4*Ne) = 0.005/4000 = 1.25e-6
+    // Evolution: NO new mutations (track standing variation only)
+    if (REPLICATE == 0) {
+        defineConstant("MU", 1.25e-6);  // Founder phase: theta=0.005
+    } else {
+        defineConstant("MU", 0.0);   // Evolution phase: no new mutations
+    }
+    
+    // Initialize mutation types
+    initializeMutationRate(MU);
+    initializeMutationType("m1", 0.5, "f", 0.0);  // Neutral
+    initializeMutationType("m2", 0.5, "f", SELECTION_COEFF);  // Beneficial
+    
+    // Genomic element
+    initializeGenomicElementType("g1", m1, 1.0);
+    initializeGenomicElement(g1, 0, CHR_LENGTH-1);
+    
+    // Single recombination rate across chromosome
+    initializeRecombinationRate(RECOMB_RATE);
+}
+
+// Create initial population
+1 early() {
+    defineConstant("BURNIN_FILE", OUTDIR + "/founder_Ne" + FOUNDER_NE + "_burnin.txt");
+    
+    if (REPLICATE == 0) {
+        // FOUNDER CREATION
+        catn("=================================================================");
+        catn("Creating Founder Population");
+        catn("=================================================================");
+        catn("Population size: " + FOUNDER_NE);
+        catn("Chromosome: " + CHR_LENGTH + " bp");
+        catn("Recombination rate: " + RECOMB_RATE);
+        catn("Burn-in: " + BURNIN_GENS + " generations");
+        catn("=================================================================");
+        
+        sim.addSubpop("p1", FOUNDER_NE);
+    } else {
+        // SELECTION EXPERIMENT
+        catn("=================================================================");
+        catn("Selection Experiment: " + REGIME);
+        catn("=================================================================");
+        catn("Replicate: " + REPLICATE);
+        catn("Ne: " + NE);
+        catn("Selection coefficient: " + SELECTION_COEFF);
+        catn("Target AF for beneficial SNP: " + TARGET_AF);
+        catn("Recombination rate: " + RECOMB_RATE);
+        catn("=================================================================");
+        
+        // Check if founder file exists
+        if (!fileExists(BURNIN_FILE)) {
+            stop("ERROR: Founder file not found: " + BURNIN_FILE + 
+                 "\nPlease create founder first with REPLICATE=0");
+        }
+        
+        // Load founder
+        catn("Loading founder from: " + BURNIN_FILE);
+        sim.readFromPopulationFile(BURNIN_FILE);
+        catn("Founder loaded: " + size(sim.mutations) + " segregating sites");
+        
+        // Output generation 0 BEFORE subsampling so all replicates start with identical frequencies
+        // This represents the standing genetic variation available to all populations
+        outputSample(0);
+        
+        // Subsample to target Ne
+        catn("Subsampling to Ne=" + NE + "...");
+        p1.setSubpopulationSize(NE);
+        catn("After subsampling: " + size(sim.mutations) + " segregating sites");
+        
+        // Find mutation closest to target AF near chromosome center
+        // Look in central 1 Mb region (0.5-1.5 Mb)
+        center_start = asInteger(CHR_LENGTH * 0.25);
+        center_end = asInteger(CHR_LENGTH * 0.75);
+        
+        catn("\nSearching for mutation near center with AF~" + TARGET_AF + "...");
+        catn("Search region: " + center_start + " - " + center_end);
+        
+        // Get all mutations in central region
+        all_muts = sim.mutations;
+        center_muts = all_muts[all_muts.position >= center_start & all_muts.position <= center_end];
+        
+        if (size(center_muts) == 0) {
+            stop("ERROR: No mutations found in central region!");
+        }
+        
+        catn("Found " + size(center_muts) + " mutations in central region");
+        
+        // Calculate AF for each mutation using sim.mutationFrequencies()
+        mut_afs = sapply(center_muts, "sim.mutationFrequencies(NULL, applyValue);");
+        
+        // Find mutation closest to target AF
+        af_diffs = abs(mut_afs - TARGET_AF);
+        best_idx = whichMin(af_diffs);
+        selected_mut = center_muts[best_idx];
+        actual_af = mut_afs[best_idx];
+        
+        catn("\nSelected beneficial mutation:");
+        catn("  Position: " + selected_mut.position);
+        catn("  Target AF: " + TARGET_AF);
+        catn("  Actual AF: " + actual_af);
+        catn("  Difference: " + af_diffs[best_idx]);
+        
+        // Convert to beneficial if regime is "selected", keep neutral if "control"
+        if (REGIME == "selected") {
+            selected_mut.setSelectionCoeff(SELECTION_COEFF);
+            selected_mut.setMutationType(m2);
+            catn("  Regime: SELECTED (s=" + SELECTION_COEFF + ")");
+            
+            // Save beneficial SNP info
+            beneficial_file = OUTDIR + "/selected_Ne" + NE + "_rep" + REPLICATE + "_beneficial_SNP.txt";
+            writeFile(beneficial_file, "CHROM\tPOS\tREF\tALT\tSTART_AF\tSELECTION_COEFF");
+            line = "2L\t" + selected_mut.position + "\tA\tT\t" + actual_af + "\t" + SELECTION_COEFF;
+            writeFile(beneficial_file, line, append=T);
+        } else {
+            catn("  Regime: CONTROL (neutral, s=0)");
+        }
+        
+        // Initialize tracking
+        defineConstant("BENEFICIAL_POS", selected_mut.position);
+        defineConstant("BENEFICIAL_START_AF", actual_af);
+        
+        // Set replicate-specific seed for evolution
+        setSeed(REPLICATE_SEED);
+        catn("Switching to replicate-specific seed: " + REPLICATE_SEED);
+        catn("Starting selection phase...\n");
+    }
+}
+
+// Burn-in progress tracking
+1:10000 late() {
+    if (REPLICATE == 0) {
+        if (community.tick % 1000 == 0) {
+            catn("Burn-in generation " + community.tick + "/" + BURNIN_GENS + 
+                 " (" + asInteger(100.0 * community.tick / BURNIN_GENS) + "%)");
+        }
+    }
+}
+
+// Save founder at end of burn-in
+10000 late() {
+    if (REPLICATE == 0) {
+        catn("\n=================================================================");
+        catn("Burn-in complete! Saving founder population...");
+        
+        // Count segregating sites
+        n_seg = size(sim.mutations);
+        catn("Segregating sites: " + n_seg);
+        
+        // Save founder using sim.outputFull()
+        sim.outputFull(BURNIN_FILE, binary=F);
+        catn("Saved to: " + BURNIN_FILE);
+        catn("=================================================================");
+        
+        sim.simulationFinished();
+    }
+}
+
+// Selection phase: track fixations
+10001:10100 late() {
+    if (REPLICATE > 0) {
+        gen = community.tick - 10000;
+        
+        // Check for fixation of beneficial SNP
+        if (gen == 1) {
+            // Initialize fixation tracking file
+            defineConstant("FIXATION_FILE", OUTDIR + "/" + REGIME + "_Ne" + NE + "_rep" + REPLICATE + "_fixations.txt");
+            writeFile(FIXATION_FILE, "CHROM\tPOS\tREF\tALT\tGENERATION\tSTATUS\tMUT_TYPE\tSELECTION_COEFF");
+            defineConstant("TRACKED_MUTS", Dictionary());
+        }
+        
+        // Track all substitutions (fixations)
+        all_subs = sim.substitutions;
+        
+        for (sub in all_subs) {
+            mut_id = asString(sub.position);
+            already_tracked = TRACKED_MUTS.getValue(mut_id);
+            
+            if (isNULL(already_tracked)) {
+                if (sub.mutationType == m2) {
+                    mut_type = "beneficial";
+                } else {
+                    mut_type = "neutral";
+                }
+                
+                s = sub.selectionCoeff;
+                line = "2L\t" + sub.position + "\tA\tT\t" + gen + "\tFIXED\t" + mut_type + "\t" + s;
+                writeFile(FIXATION_FILE, line, append=T);
+                TRACKED_MUTS.setValue(mut_id, T);
+            }
+        }
+    }
+}
+
+// Sample at specific generations (generation 0 already sampled in 10001 early() before subsampling)
+
+10025 late() { if (REPLICATE > 0) outputSample(25); }
+10050 late() { if (REPLICATE > 0) outputSample(50); }
+10075 late() { if (REPLICATE > 0) outputSample(75); }
+10100 late() { if (REPLICATE > 0) outputSample(100); }
+
+// Output function
+function (void)outputSample(integer gen) {
+    output_file = OUTDIR + "/" + REGIME + "_Ne" + NE + "_rep" + REPLICATE + "_generation_" + gen + ".txt";
+    sample_name = REGIME + "_rep" + REPLICATE + "_generation_" + gen;
+    
+    writeFile(output_file, "CHROM\tPOS\tREF\tALT\t" + sample_name);
+    
+    // Get all segregating mutations
+    muts = sim.mutations;
+    
+    if (size(muts) > 0) {
+        // Calculate allele frequencies
+        for (mut in muts) {
+            pos = mut.position;
+            af = sim.mutationFrequencies(NULL, mut);
+            
+            line = "2L\t" + pos + "\tA\tT\t" + asString(af);
+            writeFile(output_file, line, append=T);
+        }
+    }
+    
+    catn("Generation " + gen + ": " + size(muts) + " segregating sites");
+}
+
+// Finish at end of selection
+10100 late() {
+    if (REPLICATE > 0) {
+        catn("\n=================================================================");
+        catn("Selection experiment complete!");
+        catn("=================================================================");
+        sim.simulationFinished();
+    }
+}
