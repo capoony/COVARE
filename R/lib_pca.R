@@ -2,7 +2,7 @@
 # lib_pca.R
 #
 # Core PCA / SVD routines implementing the mathematical framework of
-# doc/FullDokumentation.tex:
+# datapaper/doc/FullDokumentation.tex:
 #
 #   X = P %*% Cn                       (SNP-centering across samples)
 #   X = U S V^T                        (reduced SVD, SNPs x samples)
@@ -35,6 +35,29 @@ center_matrix <- function(mat, scale = FALSE) {
     x <- x / row_sd
   }
   x
+}
+
+#' Logit-transform an allele-frequency matrix, optionally applied per window
+#' BEFORE centering/SVD (pca.transform: "logit" in the config; default is
+#' "none", i.e. PCA on raw allele frequencies, unchanged behaviour).
+#'
+#' Allele frequencies of exactly 0 or 1 map to +-Inf under the logit, so
+#' values are first clipped to [epsilon, 1 - epsilon]. NA entries are passed
+#' through unchanged (complete-case filtering happens upstream/downstream of
+#' this call, not here).
+#'
+#' @param mat matrix, SNPs (rows) x samples (columns), values expected in
+#'   [0, 1] (or NA)
+#' @param epsilon clipping margin, must be in (0, 0.5); see pca.logit_epsilon
+#' @return matrix of the same shape with logit(clip(mat, epsilon, 1-epsilon))
+logit_transform_matrix <- function(mat, epsilon = 0.001) {
+  if (is.na(epsilon) || epsilon <= 0 || epsilon >= 0.5) {
+    stop("logit_transform_matrix: epsilon must be in (0, 0.5).", call. = FALSE)
+  }
+  clipped <- pmin(pmax(mat, epsilon), 1 - epsilon)
+  dim(clipped) <- dim(mat)
+  dimnames(clipped) <- dimnames(mat)
+  qlogis(clipped)
 }
 
 #' Perform PCA on a window's allele-frequency sub-matrix via SVD, following

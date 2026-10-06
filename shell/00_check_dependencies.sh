@@ -2,7 +2,7 @@
 # ==============================================================================
 # 00_check_dependencies.sh
 #
-# Checks/installs R package dependencies required by the HaplotypePCA
+# Checks/installs R package dependencies required by the COVARE
 # pipeline and records software versions to the logs directory.
 #
 # Arguments:
@@ -51,7 +51,7 @@ mkdir -p "$LOG_DIR"
 # only one dependency check/install runs at a time; concurrent invocations
 # simply wait their turn rather than racing.
 # ------------------------------------------------------------------------------
-LOCK_FILE="/tmp/.haplotypepca_check_dependencies.lock"
+LOCK_FILE="/tmp/.covare_check_dependencies.lock"
 
 log_info "Checking R package dependencies ..."
 {

@@ -2,7 +2,7 @@
 # ==============================================================================
 # check_dependencies.R
 #
-# Checks that all R packages required by the HaplotypePCA pipeline are
+# Checks that all R packages required by the COVARE pipeline are
 # installed. Optionally installs missing packages from CRAN/Bioconductor.
 # Writes a package-version manifest and R sessionInfo() to the logs directory.
 #
@@ -31,7 +31,7 @@ dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
 
 cran_pkgs <- c(
   "optparse", "yaml", "jsonlite", "data.table", "R.utils",
-  "lme4", "Matrix", "MASS", "car",
+  "lme4", "lmerTest", "Matrix", "MASS", "car",
   "ggplot2", "patchwork", "scales", "viridisLite",
   "future.apply",
   "rmarkdown", "knitr"
@@ -39,7 +39,9 @@ cran_pkgs <- c(
 
 
 bioc_pkgs <- c("qvalue")
-# glmmTMB is on CRAN but treated separately because it can require compilation.
+# glmmTMB is on CRAN but treated separately because it can require
+# compilation; it is required for model.family = "betabinomial"
+# (see lib_models.R / lib_config.R).
 cran_pkgs <- c(cran_pkgs, "glmmTMB")
 
 # RhpcBLASctl allows lib_config.R to explicitly cap the number of BLAS/LAPACK

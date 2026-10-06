@@ -3,8 +3,8 @@
 # make_synthetic_dataset.R
 #
 # Generates a small synthetic test dataset for end-to-end testing of the
-# HaplotypePCA pipeline, following the P = G %*% F haplotype-frequency
-# framework of doc/FullDokumentation.tex.
+# COVARE pipeline, following the P = G %*% F haplotype-frequency
+# framework of datapaper/doc/FullDokumentation.tex.
 #
 # The dataset contains 3 chromosomes:
 #   - "neutral":  haplotype frequencies drift only; no treatment/generation

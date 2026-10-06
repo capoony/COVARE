@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Convert SYNC files to AF and weights matrices for HaplotypePCA pipeline.
+Convert SYNC files to AF and weights matrices for COVARE pipeline.
 
 SYNC file format:
   Chromosome  Position  Identifier  Pop1:counts  Pop2:counts  ...
@@ -17,7 +17,7 @@ import gzip
 from collections import defaultdict, Counter
 from optparse import OptionParser, OptionGroup
 
-# Author: Martin Kapun (updated for HaplotypePCA)
+# Author: Martin Kapun (updated for COVARE)
 
 #########################################################   HELP   #########################################################################
 usage = "python %prog --input input.sync [--input input2.sync ...] --output output_prefix"
@@ -28,7 +28,7 @@ H E L P:
 ____________
 
 Converts SYNC files to allele-frequency (AF) and weights matrices suitable for
-the HaplotypePCA pipeline. 
+the COVARE pipeline. 
 
 Input: One or more SYNC files (gzipped or plain text)
 Output: 

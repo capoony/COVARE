@@ -52,7 +52,7 @@ logmsg <- function(...) {
   cat(msg, "\n")
   log_lines[[length(log_lines) + 1]] <<- msg
 }
-logmsg("=== HaplotypePCA :: Stage 02 - SNP filtering ===")
+logmsg("=== COVARE :: Stage 02 - SNP filtering ===")
 logmsg("Starting SNP count: %d", n_snp_start)
 
 af_mat <- as.matrix(af[, sample_cols, with = FALSE])

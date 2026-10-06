@@ -19,13 +19,25 @@
 #   - quasibinomial                           -> stats::glm (quasibinomial has
 #                                                 no mixed-model equivalent in
 #                                                 lme4; if random effects are
-#                                                 requested we fall back to
-#                                                 glmmTMB with family=betabinomial
-#                                                 is NOT used here - instead we
-#                                                 warn and fit glm(quasibinomial)
-#                                                 ignoring random effects, with a
-#                                                 clear warning recorded in output)
-#   - betabinomial                            -> glmmTMB::glmmTMB(family=betabinomial)
+#                                                 requested we warn and fit
+#                                                 glm(quasibinomial) ignoring
+#                                                 random effects, with a clear
+#                                                 warning recorded in output)
+#   - betabinomial                            -> glmmTMB::glmmTMB(family =
+#                                                 betabinomial()), with OR
+#                                                 without random effects;
+#                                                 the overdispersion-aware
+#                                                 count model for Pool-seq
+#                                                 allele counts (config:
+#                                                 model.family "betabinomial")
+#
+# glmmTMB NORMALIZATION NOTE: for a glmmTMB fit, summary(fit)$coefficients,
+# coef(fit) and vcov(fit) all come back as per-component LISTS ($cond / $zi /
+# $disp) instead of the single matrix/vector returned by lm/glm/merMod, so
+# indexing them with [row, col] fails. extract_coef_table() and
+# extract_beta_vcov() below unwrap these to the CONDITIONAL-model components,
+# which keeps focal-term extraction and the slope/contrast machinery
+# identical across every model family.
 #
 # When a weight/depth matrix is supplied and use_weights_as_denominator=TRUE,
 # binomial/betabinomial models use the proper count formulation
@@ -87,6 +99,18 @@
 # the likelihood-ratio-test (LRT) approach (see lrt_term_p_value()) is
 # retained for that family, applied uniformly regardless of singularity in
 # the same spirit as above (only non-convergence NA's out the result).
+#
+# Beta-binomial (glmmTMB) fits keep the Wald z-test from their own
+# coefficient table: they are already overdispersion-aware (the extra
+# dispersion parameter is what makes the normal approximation reasonable),
+# and the LRT refit helper below is implemented for lme4/lme4-style refits
+# only. glmmTMB's optimizer status is used for the converged/not-converged
+# decision. A fit whose optimizer converged but whose Hessian is NOT
+# positive definite has meaningless Wald SEs (SE ~ 0, z = +-Inf, p = 0), so,
+# unlike a lme4 singular fit, it is treated as unreliable: estimate/SE/
+# statistic/p-value and the raw_* snapshot are set to NA and
+# failure_code = "non_pd_hessian" (see the glmmTMB branch in
+# fit_one_model()).
 #
 # MULTIPLE FOCAL TERMS: `focal_term` (config: model.focal_term) may be a
 # single term name or a vector/list of term names, e.g.:
@@ -175,6 +199,34 @@ match_focal_term_coef_name <- function(rn, ft) {
   rn[match_idx[1]]
 }
 
+#' Extract the fixed-effect coefficient table from a fitted model, uniformly
+#' across every model class dispatched by fit_one_model() (stats::lm /
+#' stats::glm / lme4::glmer / lmerTest::lmer / glmmTMB::glmmTMB).
+#'
+#' glmmTMB is the one class whose `summary(fit)$coefficients` is NOT a
+#' matrix but a NAMED LIST of per-component matrices (`cond`, `zi`, `disp`),
+#' which would break the [row, col] indexing used by
+#' extract_focal_term_stats(). The CONDITIONAL-model component is unwrapped
+#' here (betabinomial fits have no zero-inflation component, and the
+#' dispersion parameter is a scalar, not a fixed-effect coefficient row), so
+#' callers always receive a plain coefficient matrix.
+#'
+#' @param fit a fitted model object as returned by fit_one_model()'s
+#'   internal fit_expr()
+#' @return the fixed-effects coefficient matrix (rows = coefficient names,
+#'   columns = Estimate / Std. Error / t-or-z value / p value), or NULL if
+#'   no coefficient table could be obtained.
+extract_coef_table <- function(fit) {
+  coefs <- tryCatch(summary(fit)$coefficients, error = function(e) NULL)
+  if (is.null(coefs)) return(NULL)
+  if (is.list(coefs) && !is.data.frame(coefs)) {
+    # glmmTMB: list(cond = <matrix>, zi = ..., disp = ...)
+    coefs <- if (!is.null(coefs$cond)) coefs$cond else if (length(coefs) > 0) coefs[[1]] else NULL
+  }
+  if (is.null(coefs) || !(is.matrix(coefs) || is.data.frame(coefs))) return(NULL)
+  coefs
+}
+
 #' Extract per-focal-term coefficient statistics from a fitted-model
 #' coefficient table.
 #'
@@ -190,7 +242,7 @@ match_focal_term_coef_name <- function(rn, ft) {
 #' coefficient - retained in the output so users can inspect/QC how much
 #' information (how many effective residual df) each test was based on.
 #'
-#' @param coefs the coefficient matrix from summary(fit)$coefficients
+#' @param coefs the coefficient matrix returned by extract_coef_table()
 #' @param focal_terms character vector of one or more focal term names
 #' @return data.table with one row per focal term: focal_term,
 #'   matched_coef_name, estimate, std_error, statistic, df_denom, p_value,
@@ -454,6 +506,313 @@ lrt_term_p_value <- function(df, response_expr, fixed_formula, random_formula, c
 }
 
 
+#' ==============================================================================
+#' GENERIC TREATMENT-SPECIFIC TEMPORAL SLOPE CONTRASTS
+#'
+#' The functions below implement a completely generic framework for testing
+#' arbitrary linear combinations of treatment-specific temporal slopes from
+#' an already-fitted model (SNP-wise OR PC-score model - the SAME code is
+#' used for both, from the SAME fitted model object, with no refitting).
+#'
+#' None of this code has any built-in knowledge of concrete treatment names,
+#' the number of treatment levels, or of any specific contrast (e.g.
+#' "bacterial_response"): every contrast is an arbitrary named list of
+#' {treatment_level: weight} pairs supplied via config$model$contrasts (see
+#' lib_config.R:normalize_model_contrasts()), and every treatment level is
+#' whatever value(s) are observed in config$samples$treatment_col.
+#'
+#' Approach: for a model with fixed_formula containing a numeric time
+#' variable entering LINEARLY (main effect + interaction with a categorical
+#' treatment variable, e.g. "Generation * Treatment" - the documented,
+#' supported design), the treatment-level-specific temporal slope is
+#' recovered as a finite difference of the (fixed-effects-only) design
+#' matrix between time = 1 and time = 0, holding the treatment variable at
+#' that level and all other covariates fixed. This yields, for each
+#' treatment level, a length-p row vector (p = number of fixed-effect
+#' coefficients) such that slope_level = row_level %*% beta. Because this
+#' vector lives in the SAME coefficient basis as the model's own
+#' vcov(fit), arbitrary weighted sums of these rows (i.e. the contrast
+#' vectors) can be tested via the standard linear-combination formula
+#' estimate = L %*% beta, variance = L %*% V %*% t(L), using the FULL
+#' variance-covariance matrix - never treating slopes as independent.
+#' ==============================================================================
+
+#' Validate that every treatment level referenced by the configured
+#' contrasts is actually present among the observed treatment levels (e.g.
+#' the unique values of the metadata treatment column). Intended to be
+#' called ONCE per pipeline run (not per SNP/window) immediately after
+#' loading metadata, so that an invalid contrast configuration fails fast
+#' with an informative error rather than silently producing all-NA contrast
+#' rows for every SNP/window.
+#'
+#' @param contrasts named list of named numeric weight vectors (config:
+#'   model.contrasts, as normalized by normalize_model_contrasts())
+#' @param observed_levels character vector of treatment levels actually
+#'   observed in the metadata treatment column
+validate_contrasts_against_levels <- function(contrasts, observed_levels) {
+  if (is.null(contrasts) || length(contrasts) == 0) return(invisible(NULL))
+  observed_levels <- as.character(observed_levels)
+  for (nm in names(contrasts)) {
+    lvls <- names(contrasts[[nm]])
+    bad <- setdiff(lvls, observed_levels)
+    if (length(bad) > 0) {
+      stop("Config error: model.contrasts entry '", nm, "' references treatment level(s) not present ",
+           "in the metadata treatment column: ", paste(bad, collapse = ", "), ". Observed levels: ",
+           paste(observed_levels, collapse = ", "), ".", call. = FALSE)
+    }
+  }
+  invisible(NULL)
+}
+
+#' Build a (treatment level) x (fixed-effect coefficient) matrix S such that
+#' S[level, ] %*% beta = the estimated temporal slope (d(linear predictor) /
+#' d(time_variable)) for that treatment level, via finite-difference
+#' evaluation of the fixed-effects-only model matrix at time_variable = 0
+#' and time_variable = 1 (exact whenever time_variable enters the fixed
+#' formula linearly, as required/documented for this pipeline's supported
+#' "time * treatment" designs).
+#'
+#' Fully generic: uses only the fitted model's own terms/model.matrix/
+#' model.frame, the configured time_variable/treatment_variable NAMES, and
+#' the treatment levels actually observed in that fit's model frame - no
+#' concrete treatment or time-variable name is hard-coded.
+#'
+#' @param fit a fitted model object (lm/glm/merMod/lmerModLmerTest/glmmTMB) as
+#'   returned by fit_one_model()'s internal fit_expr()
+#' @param time_variable character; name of the numeric time/generation column
+#' @param treatment_variable character; name of the categorical treatment column
+#' @return a numeric matrix (n_levels x n_coef), rownames = treatment
+#'   levels, colnames = fixed-effect coefficient names (matching
+#'   names(coef(fit))/names(lme4::fixef(fit))), or NULL if time_variable /
+#'   treatment_variable are not both usable predictors of this particular fit.
+build_treatment_slope_matrix <- function(fit, time_variable, treatment_variable) {
+  mf <- tryCatch(stats::model.frame(fit), error = function(e) NULL)
+  if (is.null(mf) || !(time_variable %in% names(mf)) || !(treatment_variable %in% names(mf))) {
+    return(NULL)
+  }
+  if (!is.factor(mf[[treatment_variable]])) return(NULL)
+  treat_levels <- levels(mf[[treatment_variable]])
+  if (length(treat_levels) == 0) return(NULL)
+
+  fixed_terms <- tryCatch(stats::delete.response(stats::terms(fit)), error = function(e) NULL)
+  mm_full <- tryCatch(stats::model.matrix(fit), error = function(e) NULL)
+  if (is.null(fixed_terms) || is.null(mm_full)) return(NULL)
+  coef_names <- colnames(mm_full)
+  contrasts_list <- attr(mm_full, "contrasts")
+  base_row <- mf[1, , drop = FALSE]
+
+  rows <- lapply(treat_levels, function(lvl) {
+    r0 <- base_row; r1 <- base_row
+    r0[[treatment_variable]] <- factor(lvl, levels = treat_levels)
+    r1[[treatment_variable]] <- factor(lvl, levels = treat_levels)
+    r0[[time_variable]] <- 0
+    r1[[time_variable]] <- 1
+    mm0 <- tryCatch(stats::model.matrix(fixed_terms, data = r0, contrasts.arg = contrasts_list), error = function(e) NULL)
+    mm1 <- tryCatch(stats::model.matrix(fixed_terms, data = r1, contrasts.arg = contrasts_list), error = function(e) NULL)
+    if (is.null(mm0) || is.null(mm1)) return(rep(NA_real_, length(coef_names)))
+    as.numeric(mm1 - mm0)
+  })
+  S <- do.call(rbind, rows)
+  rownames(S) <- treat_levels
+  colnames(S) <- coef_names
+  S
+}
+
+#' Extract the fixed-effect coefficient vector and its full
+#' variance-covariance matrix from a fitted model, uniformly across
+#' lm/glm/merMod/lmerModLmerTest/glmmTMB.
+extract_beta_vcov <- function(fit) {
+  beta <- if (inherits(fit, "merMod")) {
+    lme4::fixef(fit)
+  } else if (inherits(fit, "glmmTMB")) {
+    # coef(glmmTMB_fit) returns a per-component LIST ($cond/$zi/$disp), not a
+    # named numeric vector; the CONDITIONAL fixed-effect vector is the one
+    # that matches summary(fit)$coefficients$cond and vcov(fit)$cond.
+    glmmTMB::fixef(fit)$cond
+  } else {
+    stats::coef(fit)
+  }
+  V <- tryCatch({
+    v <- stats::vcov(fit)
+    # vcov.glmmTMB() likewise returns a list-like object of per-component
+    # covariance matrices; as.matrix() on that list would yield a 1x1 list
+    # matrix, so unwrap $cond first.
+    if (is.list(v) && !is.data.frame(v)) v$cond else v
+  }, error = function(e) NULL)
+  if (!is.null(V)) V <- tryCatch(as.matrix(V), error = function(e) NULL)
+  list(beta = beta, vcov = V)
+}
+
+#' Extract the per-coefficient Satterthwaite denominator-df vector from a
+#' lmerTest::lmer() fit's coefficient table (the "df" column), if present.
+#' Returns NULL for model classes without a df column (glm/lm/glmer/glmmTMB), in
+#' which case contrast p-values fall back to a normal (z) reference
+#' distribution - see test_linear_contrast().
+extract_coef_df_map <- function(fit) {
+  coefs <- extract_coef_table(fit)
+  if (is.null(coefs) || !("df" %in% colnames(coefs))) return(NULL)
+  df_vec <- coefs[, "df"]
+  names(df_vec) <- rownames(coefs)
+  df_vec
+}
+
+#' Test an arbitrary linear combination (contrast) of fixed-effect
+#' coefficients, using the FULL variance-covariance matrix (never treating
+#' the combined quantities as independent):
+#'   estimate  = L %*% beta
+#'   variance  = L %*% V %*% t(L)
+#'   SE        = sqrt(variance)
+#'   statistic = estimate / SE
+#' Two-sided p-value uses a t-distribution with the MINIMUM Satterthwaite
+#' denominator-df among the coefficients with non-zero loading in L (a
+#' conservative, standard approximation for a linear combination of
+#' Satterthwaite-corrected coefficients - see the module-level documentation
+#' for the fuller df rationale used throughout this file) when
+#' per-coefficient df is available (Gaussian lmerTest::lmer fits), else a
+#' normal (z) reference distribution (glm/lm/glmer/glmmTMB fits, which have no
+#' finite-sample denominator-df concept).
+#'
+#' @param L named numeric vector (or unnamed, matched positionally to
+#'   names(beta) if names(beta) has the same length) of contrast weights on
+#'   the fixed-effect coefficient basis
+#' @param beta named numeric coefficient vector
+#' @param V p x p variance-covariance matrix, same coefficient order as beta
+#' @param coef_df optional named numeric vector of per-coefficient
+#'   denominator df (see extract_coef_df_map()); NULL => z reference
+#' @param tol numeric; loadings with |weight| <= tol are considered zero
+#'   when selecting the df-contributing coefficients
+#' @return a list: estimate, std_error, statistic, df_denom (NA if z-based),
+#'   p_value, failure_code (NA_character_ on success)
+test_linear_contrast <- function(L, beta, V, coef_df = NULL, tol = 1e-8) {
+  fail <- function(code, estimate = NA_real_, se = NA_real_) {
+    list(estimate = estimate, std_error = se, statistic = NA_real_,
+         df_denom = NA_real_, p_value = NA_real_, failure_code = code)
+  }
+  if (is.null(V) || is.null(beta)) return(fail("contrast_unavailable"))
+  nm <- names(beta)
+  if (is.null(nm)) return(fail("contrast_unavailable"))
+  if (is.null(names(L))) {
+    if (length(L) != length(nm)) return(fail("contrast_vector_mismatch"))
+    names(L) <- nm
+  }
+  if (!all(nm %in% names(L))) return(fail("contrast_vector_mismatch"))
+  L <- L[nm]  # reorder to match beta/V exactly, drop any extras
+  if (anyNA(L)) return(fail("contrast_vector_mismatch"))
+
+  estimate <- tryCatch(as.numeric(L %*% beta), error = function(e) NA_real_)
+  if (is.na(estimate)) return(fail("contrast_estimate_failed"))
+
+  var_est <- tryCatch(as.numeric(matrix(L, nrow = 1) %*% V %*% matrix(L, ncol = 1)), error = function(e) NA_real_)
+  if (is.na(var_est) || !is.finite(var_est) || var_est < 0) return(fail("contrast_variance_invalid", estimate))
+
+  se <- sqrt(var_est)
+  if (!is.finite(se) || se <= 0) return(fail("contrast_se_invalid", estimate, se))
+
+  statistic <- estimate / se
+  df_used <- NA_real_
+  if (!is.null(coef_df)) {
+    active <- abs(L) > tol
+    if (any(active)) {
+      df_candidates <- coef_df[nm[active]]
+      df_candidates <- df_candidates[is.finite(df_candidates)]
+      if (length(df_candidates) > 0) df_used <- min(df_candidates)
+    }
+  }
+  p_value <- if (is.finite(df_used) && df_used > 0) {
+    2 * stats::pt(-abs(statistic), df = df_used)
+  } else {
+    2 * stats::pnorm(-abs(statistic))
+  }
+  list(estimate = estimate, std_error = se, statistic = statistic,
+       df_denom = df_used, p_value = p_value, failure_code = NA_character_)
+}
+
+#' Empty (zero-row) slope/contrast result tables with the correct columns,
+#' used when contrasts are not configured or a fit is entirely unusable.
+empty_slope_stats <- function() {
+  data.table(level = character(0), estimate = numeric(0), std_error = numeric(0),
+             statistic = numeric(0), df_denom = numeric(0), p_value = numeric(0),
+             failure_code = character(0))
+}
+empty_contrast_stats <- function(contrast_names = character(0), code = NA_character_) {
+  if (length(contrast_names) == 0) {
+    return(data.table(contrast = character(0), estimate = numeric(0), std_error = numeric(0),
+                       statistic = numeric(0), df_denom = numeric(0), p_value = numeric(0),
+                       failure_code = character(0)))
+  }
+  data.table(contrast = contrast_names, estimate = NA_real_, std_error = NA_real_,
+             statistic = NA_real_, df_denom = NA_real_, p_value = NA_real_,
+             failure_code = code)
+}
+
+#' Compute, from a SINGLE already-fitted model, (a) the treatment-specific
+#' temporal slope for every observed treatment level, and (b) every
+#' configured contrast (arbitrary linear combination of those slopes),
+#' using the shared test_linear_contrast() machinery throughout. This is
+#' the ONE shared implementation used by both the SNP-wise (see
+#' run_snpwise_models.R) and PCA-window (see run_pc_models.R) analyses - no
+#' refitting occurs here, and no treatment/contrast names are hard-coded.
+#'
+#' @param fit the fitted model object (as fit by fit_one_model()'s fit_expr())
+#' @param time_variable character or NULL; config: model.time_variable.
+#'   NULL/empty => contrasts disabled (legacy behaviour), returns empty tables.
+#' @param treatment_variable character or NULL; config: model.treatment_variable
+#' @param contrasts named list of named numeric weight vectors (config:
+#'   model.contrasts, normalized) or NULL/empty => contrasts disabled
+#' @return list(slopes = data.table(level, estimate, std_error, statistic,
+#'   df_denom, p_value, failure_code), contrasts = data.table(contrast,
+#'   estimate, std_error, statistic, df_denom, p_value, failure_code))
+compute_slope_contrasts <- function(fit, time_variable, treatment_variable, contrasts,
+                                     unavailable_code = "fit_error") {
+  if (is.null(time_variable) || !nzchar(time_variable) ||
+      is.null(treatment_variable) || !nzchar(treatment_variable) ||
+      is.null(contrasts) || length(contrasts) == 0) {
+    return(list(slopes = empty_slope_stats(), contrasts = empty_contrast_stats()))
+  }
+
+  contrast_names <- names(contrasts)
+
+  if (is.null(fit)) {
+    return(list(slopes = empty_slope_stats(), contrasts = empty_contrast_stats(contrast_names, unavailable_code)))
+  }
+
+  S <- tryCatch(build_treatment_slope_matrix(fit, time_variable, treatment_variable), error = function(e) NULL)
+  be <- tryCatch(extract_beta_vcov(fit), error = function(e) NULL)
+  if (is.null(S) || is.null(be) || is.null(be$vcov)) {
+    return(list(slopes = empty_slope_stats(), contrasts = empty_contrast_stats(contrast_names, "contrast_unavailable")))
+  }
+  coef_df <- extract_coef_df_map(fit)
+  levs <- rownames(S)
+
+  slope_rows <- lapply(levs, function(lvl) {
+    L <- S[lvl, ]
+    names(L) <- colnames(S)
+    r <- test_linear_contrast(L, be$beta, be$vcov, coef_df)
+    data.table(level = lvl, estimate = r$estimate, std_error = r$std_error,
+               statistic = r$statistic, df_denom = r$df_denom, p_value = r$p_value,
+               failure_code = r$failure_code)
+  })
+  slopes_dt <- rbindlist(slope_rows)
+
+  contrast_rows <- lapply(contrast_names, function(nm) {
+    w <- contrasts[[nm]]
+    missing_levels <- setdiff(names(w), levs)
+    if (length(missing_levels) > 0) {
+      return(data.table(contrast = nm, estimate = NA_real_, std_error = NA_real_,
+                         statistic = NA_real_, df_denom = NA_real_, p_value = NA_real_,
+                         failure_code = paste0("contrast_level_missing:", paste(missing_levels, collapse = ","))))
+    }
+    L <- colSums(sweep(S[names(w), , drop = FALSE], 1, w, `*`))
+    r <- test_linear_contrast(L, be$beta, be$vcov, coef_df)
+    data.table(contrast = nm, estimate = r$estimate, std_error = r$std_error,
+               statistic = r$statistic, df_denom = r$df_denom, p_value = r$p_value,
+               failure_code = r$failure_code)
+  })
+  contrasts_dt <- rbindlist(contrast_rows)
+
+  list(slopes = slopes_dt, contrasts = contrasts_dt)
+}
+
 #' Fit one SNP-wise (or PC-wise) model and extract standard result rows for
 #' every configured focal term.
 #'
@@ -475,18 +834,32 @@ lrt_term_p_value <- function(df, response_expr, fixed_formula, random_formula, c
 #'   samples.replicate_col) to coerce to factor before fitting, so that
 #'   replicate is always modeled as a categorical grouping/random-effect
 #'   variable even when numerically encoded. Optional; default NULL.
+#' @param time_variable character or NULL (config: model.time_variable).
+#'   When supplied together with treatment_variable and contrasts, the
+#'   generic treatment-specific temporal slope contrast framework (see
+#'   compute_slope_contrasts() above) is evaluated ONCE from this SAME
+#'   fitted model (no refitting) and returned as result$slopes /
+#'   result$contrasts. NULL (the default) preserves exactly the legacy
+#'   behaviour (no slopes/contrasts computed).
+#' @param treatment_variable character or NULL (config: model.treatment_variable)
+#' @param contrasts named list of named numeric weight vectors (config:
+#'   model.contrasts, normalized) or NULL (default; contrasts disabled)
 #' @return a named list with fit-level fields (n_obs, converged, warning_msg,
 #'   error_msg, model_family, failure_code, is_singular) plus `term_stats`, a
 #'   data.table with one row per focal term (focal_term, estimate, std_error,
-#'   statistic, df_denom, p_value, term_failure_code). `converged` reflects
-#'   ONLY optimizer convergence (a fit that converged but is singular still
-#'   has `converged = TRUE`, with `is_singular = TRUE` reported separately -
-#'   see the "SMALL-SAMPLE INFERENCE" note at the top of this file for why
-#'   singular fits are NOT NA'd out). For backward compatibility, the
-#'   top-level `estimate`/`std_error`/`statistic`/`p_value` fields mirror the
-#'   FIRST focal term.
+#'   statistic, df_denom, p_value, term_failure_code), and, when contrasts
+#'   are configured, `slopes` (one row per treatment level) and `contrasts`
+#'   (one row per configured contrast) data.tables - see
+#'   compute_slope_contrasts(). `converged` reflects ONLY optimizer
+#'   convergence (a fit that converged but is singular still has `converged
+#'   = TRUE`, with `is_singular = TRUE` reported separately - see the
+#'   "SMALL-SAMPLE INFERENCE" note at the top of this file for why singular
+#'   fits are NOT NA'd out). For backward compatibility, the top-level
+#'   `estimate`/`std_error`/`statistic`/`p_value` fields mirror the FIRST
+#'   focal term.
 fit_one_model <- function(df, response_expr, fixed_formula, random_formula, family, focal_term,
-                           treatment_cols = NULL, replicate_col = NULL) {
+                           treatment_cols = NULL, replicate_col = NULL,
+                           time_variable = NULL, treatment_variable = NULL, contrasts = NULL) {
   focal_terms <- as.character(focal_term)
   has_random <- nzchar(trimws(random_formula %||% ""))
   form <- build_formula(response_expr, fixed_formula, random_formula)
@@ -511,12 +884,26 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
     is_singular = FALSE
   )
 
-  add_backward_compat_fields <- function(result, term_stats) {
+  contrasts_requested <- !is.null(time_variable) && nzchar(time_variable %||% "") &&
+    !is.null(treatment_variable) && nzchar(treatment_variable %||% "") &&
+    !is.null(contrasts) && length(contrasts) > 0
+
+  add_backward_compat_fields <- function(result, term_stats, fit_for_contrasts = NULL,
+                                          unavailable_code = "fit_error") {
     result$term_stats <- term_stats
     result$estimate <- term_stats$estimate[1]
     result$std_error <- term_stats$std_error[1]
     result$statistic <- term_stats$statistic[1]
     result$p_value <- term_stats$p_value[1]
+    if (contrasts_requested) {
+      sc <- compute_slope_contrasts(fit_for_contrasts, time_variable, treatment_variable, contrasts,
+                                     unavailable_code = unavailable_code)
+      result$slopes <- sc$slopes
+      result$contrasts <- sc$contrasts
+    } else {
+      result$slopes <- empty_slope_stats()
+      result$contrasts <- empty_contrast_stats()
+    }
     result
   }
 
@@ -540,16 +927,21 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
       if (has_random) lme4::glmer(form, data = df, family = binomial()) else stats::glm(form_fixed_only, data = df, family = binomial())
     } else if (family == "quasibinomial") {
       if (has_random) {
-        warn_msg <<- "quasibinomial with random effects is not supported by lme4/glmmTMB; fitting fixed-effects-only quasibinomial GLM."
+        warn_msg <<- "quasibinomial with random effects is not supported by lme4; fitting fixed-effects-only quasibinomial GLM."
       }
       stats::glm(form_fixed_only, data = df, family = quasibinomial())
     } else if (family == "betabinomial") {
+      # Beta-binomial (overdispersed binomial) count model. glmmTMB handles
+      # the random-effects structure itself (or none, if random_formula is
+      # empty), so `form` is passed unchanged. Works with the proper
+      # cbind(successes, failures) count response built by stage 03 when a
+      # weight/depth matrix is available (use_weights_as_denominator: true).
       if (!requireNamespace("glmmTMB", quietly = TRUE)) {
         stop("glmmTMB package required for betabinomial family but is not installed.")
       }
       glmmTMB::glmmTMB(form, data = df, family = glmmTMB::betabinomial())
     } else {
-      stop(sprintf("Unknown model family: %s", family))
+      stop(sprintf("Unknown model family: %s (supported: gaussian, binomial, quasibinomial, betabinomial).", family))
     }
   }
 
@@ -598,14 +990,98 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
   # is not interpretable at all (as opposed to a singular-but-converged
   # fit, which IS interpretable, just with a variance component at its
   # boundary).
+  #
+  # IMPLEMENTATION NOTE (why the boundary notice must be excluded from
+  # `conv_ok`): lme4 reports the boundary/singular case as an informational
+  # MESSAGE ("boundary (singular) fit: see help('isSingular')"), which it
+  # stores in fit@optinfo$conv$lme4$messages. Testing `length(messages) == 0`
+  # therefore classified every boundary fit as "did not converge", which (a)
+  # contradicted this convention, (b) removed ~58% of all window x PC fits in
+  # the 2-replicate Martins 2014 design from the primary result columns and
+  # from every contrast, and (c) left the "singular-but-converged" consumers
+  # (run_multiple_testing.R::back_fill_pvalues(), run_figures.R::fill_raw_
+  # pvalue_fallback()) with nothing to act on. See the detection block below.
+  # ----------------------------------------------------------------------
+  # ----------------------------------------------------------------------
+  # Convergence / singular-fit detection - see the long explanatory block
+  # above. Iteration-order note: lme4 reports a random-effect variance
+  # component estimated at its boundary (zero) as the INFORMATIONAL message
+  #
+  #   "boundary (singular) fit: see help('isSingular')"
+  #
+  # which it stores in fit@optinfo$conv$lme4$messages (and prints as a
+  # message, i.e. it does NOT go through the warning handler above, which
+  # is why such fits used to end up with a blank warning_msg). Such a fit
+  # DID converge: the optimizer found a stable solution, it is just a
+  # boundary solution of a small-sample design. Counting this notice as
+  # "did not converge" (as an earlier version of this pipeline did, by
+  # testing length(...$messages) == 0) NA'd out ~58% of all window x PC
+  # fits in a 2-replicate design, contradicted this file's own documented
+  # convention, and starved every consumer that relies on
+  # "singular-but-converged" rows being present (contrast tables without
+  # raw_* columns, back_fill_pvalues() in run_multiple_testing.R, and the
+  # fill_raw_pvalue_fallback() path in run_figures.R) - producing the
+  # "gaps" in the contrast figures. The boundary notice is therefore
+  # excluded from the convergence test below and handled via
+  # is_singular / failure_code = "singular_fit" instead.
   # ----------------------------------------------------------------------
   conv_ok <- TRUE
   is_singular <- FALSE
+  # wald_unreliable: TRUE when the optimizer converged but the Wald
+  # standard errors are not trustworthy (glmmTMB non-positive-definite
+  # Hessian). See the glmmTMB branch below.
+  wald_unreliable <- FALSE
   if (inherits(fit, "merMod")) {
-    conv_ok <- length(fit@optinfo$conv$lme4$messages) == 0
+    conv_msgs <- unlist(fit@optinfo$conv$lme4$messages, use.names = FALSE)
+    conv_msgs <- conv_msgs[!is.na(conv_msgs) & nzchar(conv_msgs)]
+    boundary_idx <- grepl("^boundary \\(singular\\) fit", conv_msgs)
+    # Only messages OTHER than the boundary/singular notice indicate a real
+    # optimizer failure (e.g. "Model failed to converge with ...").
+    conv_ok <- length(conv_msgs[!boundary_idx]) == 0
+    if (any(boundary_idx)) {
+      # Keep the informational notice visible in the QC output (it used to
+      # be silently dropped, since it is emitted as a message rather than a
+      # warning): recorded in warning_msg, alongside is_singular and
+      # failure_code = "singular_fit".
+      boundary_note <- paste0(
+        "boundary (singular) fit: random-effect variance component estimated at zero",
+        if (conv_ok) " (informational; fit converged and is retained)" else " (fit ALSO failed to converge)"
+      )
+      warn_msg <- if (is.null(warn_msg) || !nzchar(warn_msg)) boundary_note else paste(warn_msg, boundary_note, sep = "; ")
+      result$warning_msg <- warn_msg
+    }
     is_singular <- tryCatch(isTRUE(lme4::isSingular(fit, tol = 1e-4)), error = function(e) FALSE)
   } else if (inherits(fit, "glmmTMB")) {
     conv_ok <- isTRUE(fit$fit$convergence == 0)
+    # glmmTMB reports a non-positive-definite Hessian (common when a
+    # random-effect variance sits at its zero boundary - the glmmTMB
+    # analogue of a singular lme4 fit) WITHOUT flagging fit$fit$convergence,
+    # i.e. the optimizer itself converged. Per the singular-fit convention
+    # documented above, such a fit is RETAINED (estimate/SE/p-value still
+    # reported) and only flagged in warning_msg for transparency, rather
+    # than being NA'd out.
+    #
+    # EXCEPTION (beta-binomial Wald tests): unlike a lme4 singular fit, a
+    # non-positive-definite Hessian means the Wald standard errors are
+    # numerically meaningless (SE ~ 0 / NaN, z = +-Inf, p = 0 or NaN).
+    # Retaining those rows produced spurious "most significant SNPs
+    # genome-wide" (p == 0, -log10(p) in the millions) that blew up the
+    # Manhattan y-axis, entered the Bonferroni family and the candidate-
+    # region calling. Because the beta-binomial p-value IS the Wald z-test
+    # (no LRT / Satterthwaite fallback, see header), there is no valid
+    # p-value to report for such a fit, so it is flagged `wald_unreliable`
+    # and its estimate/SE/statistic/p-value (and raw_* snapshot) are set
+    # to NA below, with failure_code = "non_pd_hessian". `converged`
+    # still reflects the optimizer status only.
+    if (isFALSE(fit$sdr$pdHess)) {
+      pd_note <- paste0(
+        "glmmTMB: non-positive-definite Hessian (random-effect variance likely ",
+        "at its boundary); Wald SEs/p-values unreliable and set to NA"
+      )
+      warn_msg <- if (is.null(warn_msg) || !nzchar(warn_msg)) pd_note else paste(warn_msg, pd_note, sep = "; ")
+      result$warning_msg <- warn_msg
+      wald_unreliable <- TRUE
+    }
   } else if (inherits(fit, "glm")) {
     conv_ok <- isTRUE(fit$converged)
   }
@@ -622,11 +1098,15 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
     # still reported (see note above).
     result$failure_code <- "singular_fit"
   }
+  if (wald_unreliable && conv_ok) {
+    result$failure_code <- "non_pd_hessian"
+  }
 
-  coefs <- tryCatch(summary(fit)$coefficients, error = function(e) NULL)
+  coefs <- extract_coef_table(fit)
   if (is.null(coefs)) {
     result$failure_code <- ifelse(is.na(result$failure_code), "no_coefficients", result$failure_code)
-    return(add_backward_compat_fields(result, empty_focal_term_stats(focal_terms, "no_coefficients")))
+    return(add_backward_compat_fields(result, empty_focal_term_stats(focal_terms, "no_coefficients"),
+                                       unavailable_code = "no_coefficients"))
   }
 
   term_stats <- extract_focal_term_stats(coefs, focal_terms)
@@ -706,7 +1186,18 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
   term_stats[, `:=`(raw_estimate = estimate, raw_std_error = std_error,
                      raw_statistic = statistic, raw_p_value = p_value)]
 
-  if (!reliable) {
+  if (wald_unreliable) {
+    # Non-PD Hessian: the as-fitted Wald values are numerically meaningless
+    # (see note in the glmmTMB branch above), so they are NOT preserved in
+    # raw_* either - otherwise back_fill_pvalues() (run_multiple_testing.R)
+    # and fill_raw_pvalue_fallback() (run_figures.R), which refill NA
+    # p-values of converged fits from raw_p_value, would silently
+    # reintroduce them.
+    term_stats[, `:=`(raw_estimate = NA_real_, raw_std_error = NA_real_,
+                       raw_statistic = NA_real_, raw_p_value = NA_real_)]
+  }
+
+  if (!reliable || wald_unreliable) {
 
     # Genuine non-convergence: do not report the (uninterpretable)
     # estimate/statistic/p-value - see note above. Singular-but-converged
@@ -723,8 +1214,14 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
     )]
   }
 
-
-  add_backward_compat_fields(result, term_stats)
+  # Slope/contrast estimation re-uses the SAME fitted model object (no
+  # refit). Like term_stats, contrasts are only computed from a genuinely
+  # converged fit (`reliable`); a non-converged fit yields NA contrast rows
+  # with an informative failure_code, exactly mirroring the term_stats
+  # handling above.
+  add_backward_compat_fields(result, term_stats,
+                              fit_for_contrasts = if (reliable && !wald_unreliable) fit else NULL,
+                              unavailable_code = result$failure_code %||% "did_not_converge")
 }
 
 `%||%` <- function(a, b) if (is.null(a)) b else a

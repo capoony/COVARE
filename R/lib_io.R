@@ -42,10 +42,39 @@ require_file <- function(path, description) {
   invisible(TRUE)
 }
 
-#' Identify the genomic coordinate and SNP-ID columns in a data.table using
-#' flexible, case-insensitive name matching.
-#' @return list(chrom_col, pos_col, id_col or NA, sample_cols)
-identify_columns <- function(dt) {
+#' Identify the genomic coordinate, SNP-ID, and optional Ref/Alt allele
+#' column(s) in a data.table using flexible, case-insensitive name matching,
+#' and determine which of the remaining columns are actual per-sample
+#' allele-frequency columns.
+#'
+#' Format contract (see README.md section 6.1): column 1 = chromosome,
+#' column 2 = position (by convention; also detected by name so synonyms
+#' such as "Chromosome"/"Position" work regardless of position), optionally
+#' followed by a SNP-ID column and/or allele annotation column(s) - either a
+#' single combined column (e.g. "Alleles"/"Ref_Alt", such as "C/A") or two
+#' separate columns (e.g. "REF" and "ALT", such as produced by
+#' variant-calling pipelines) - and then one allele-frequency column per
+#' sample.
+#'
+#' When `meta_sample_ids` is supplied (the sample IDs from the metadata
+#' table), sample columns are POSITIVELY identified as those columns (after
+#' excluding the recognized chromosome/position/ID/allele annotation
+#' columns) whose name matches a metadata sample ID. This makes column
+#' identification robust to ANY unexpected extra annotation column - not
+#' just REF/ALT/Alleles under their conventional names - since a column
+#' that is neither a recognized annotation column nor a known sample ID is
+#' excluded from the sample-column set (and reported via
+#' `dropped_extra_cols` for logging) rather than silently being treated as
+#' a sample. Without `meta_sample_ids` (e.g. call sites that only need
+#' genomic coordinates), sample columns fall back to "everything that is
+#' not a recognized annotation column", as before.
+#'
+#' @param dt data.table (the allele-frequency matrix, as read from file)
+#' @param meta_sample_ids optional character vector of sample IDs from the
+#'   metadata table, used to positively identify sample columns
+#' @return list(chrom_col, pos_col, id_col or NA, allele_col or NA,
+#'   ref_col or NA, alt_col or NA, sample_cols, dropped_extra_cols)
+identify_columns <- function(dt, meta_sample_ids = NULL) {
   nms <- names(dt)
   low <- tolower(nms)
 
@@ -53,37 +82,76 @@ identify_columns <- function(dt) {
   pos_candidates <- c("pos", "position", "bp")
   id_candidates <- c("snp_id", "snpid", "id", "marker", "variant_id")
   allele_candidates <- c("alleles", "allele", "ref_alt")
+  ref_candidates <- c("ref", "reference", "ref_allele", "refallele")
+  alt_candidates <- c("alt", "alternate", "alt_allele", "altallele")
 
   chrom_col <- nms[match(TRUE, low %in% chrom_candidates)]
   pos_col <- nms[match(TRUE, low %in% pos_candidates)]
   id_col <- nms[match(TRUE, low %in% id_candidates)]
   allele_col <- nms[match(TRUE, low %in% allele_candidates)]
+  ref_col <- nms[match(TRUE, low %in% ref_candidates)]
+  alt_col <- nms[match(TRUE, low %in% alt_candidates)]
 
+  # Positional fallback for chromosome/position, per the documented format
+  # contract (column 1 = chromosome, column 2 = position), for files whose
+  # header uses an entirely non-standard name for these columns.
   if (length(chrom_col) == 0 || is.na(chrom_col)) {
-    stop("Input error: could not identify a chromosome column (expected one of: ",
-         paste(chrom_candidates, collapse = ", "), ")", call. = FALSE)
+    if (ncol(dt) < 1) {
+      stop("Input error: could not identify a chromosome column (expected one of: ",
+           paste(chrom_candidates, collapse = ", "), ")", call. = FALSE)
+    }
+    chrom_col <- nms[1]
   }
   if (length(pos_col) == 0 || is.na(pos_col)) {
-    stop("Input error: could not identify a position column (expected one of: ",
-         paste(pos_candidates, collapse = ", "), ")", call. = FALSE)
+    remaining_first <- setdiff(nms, chrom_col)
+    if (length(remaining_first) == 0) {
+      stop("Input error: could not identify a position column (expected one of: ",
+           paste(pos_candidates, collapse = ", "), ")", call. = FALSE)
+    }
+    # Column 2 of the file if chrom_col is column 1; otherwise the first
+    # remaining column after chrom_col in file order.
+    pos_col <- nms[nms != chrom_col][1]
   }
 
-  non_sample <- c(chrom_col, pos_col)
-  if (!is.na(id_col) && length(id_col) > 0) non_sample <- c(non_sample, id_col)
-  if (!is.na(allele_col) && length(allele_col) > 0) non_sample <- c(non_sample, allele_col)
+  non_sample_named <- c(chrom_col, pos_col)
+  if (!is.na(id_col) && length(id_col) > 0) non_sample_named <- c(non_sample_named, id_col)
+  if (!is.na(allele_col) && length(allele_col) > 0) non_sample_named <- c(non_sample_named, allele_col)
+  if (!is.na(ref_col) && length(ref_col) > 0) non_sample_named <- c(non_sample_named, ref_col)
+  if (!is.na(alt_col) && length(alt_col) > 0) non_sample_named <- c(non_sample_named, alt_col)
 
-  sample_cols <- setdiff(nms, non_sample)
+  candidate_cols <- setdiff(nms, non_sample_named)
+
+  dropped_extra_cols <- character(0)
+  if (!is.null(meta_sample_ids) && length(meta_sample_ids) > 0) {
+    sample_cols <- candidate_cols[candidate_cols %in% meta_sample_ids]
+    dropped_extra_cols <- setdiff(candidate_cols, meta_sample_ids)
+  } else {
+    sample_cols <- candidate_cols
+  }
 
   list(
     chrom_col = chrom_col,
     pos_col = pos_col,
     id_col = if (length(id_col) > 0 && !is.na(id_col)) id_col else NA_character_,
     allele_col = if (length(allele_col) > 0 && !is.na(allele_col)) allele_col else NA_character_,
-    sample_cols = sample_cols
+    ref_col = if (length(ref_col) > 0 && !is.na(ref_col)) ref_col else NA_character_,
+    alt_col = if (length(alt_col) > 0 && !is.na(alt_col)) alt_col else NA_character_,
+    sample_cols = sample_cols,
+    dropped_extra_cols = dropped_extra_cols
   )
 }
 
 #' Read an allele-frequency or weight matrix (TSV/CSV, optionally gzipped).
+#'
+#' A bare "." is recognized as a missing-value marker in addition to "NA"
+#' and the empty string (data.table's own defaults), since VCF-derived
+#' allele-frequency/read-depth pipelines commonly encode missing values this
+#' way (e.g. a REF/ALT-bearing AF matrix produced upstream of this
+#' pipeline). Without this, any per-sample column containing even one "."
+#' would otherwise be read as `character` rather than `numeric`, silently
+#' breaking the downstream [0, 1] allele-frequency range check (string
+#' comparison instead of numeric comparison) and every numeric computation
+#' on that column.
 #' @param path file path
 #' @param delimiter "auto", "tab", or "comma"
 #' @return data.table
@@ -91,7 +159,7 @@ read_matrix_file <- function(path, delimiter = "auto", description = "matrix") {
   require_file(path, description)
   sep <- detect_delimiter(path, delimiter)
   dt <- tryCatch(
-    fread(path, sep = sep, header = TRUE),
+    fread(path, sep = sep, header = TRUE, na.strings = c("NA", ".", "")),
     error = function(e) stop(sprintf("Failed to read %s (%s): %s", description, path, conditionMessage(e)), call. = FALSE)
   )
   if (nrow(dt) == 0) stop(sprintf("Input error: %s file is empty: %s", description, path), call. = FALSE)
@@ -136,16 +204,19 @@ has_chrom_header <- function(path) {
 #' as in the allele-frequency matrix.
 #'
 #' For backward compatibility with weight/depth files that additionally
-#' carry a single extra non-sample column right after chromosome/position
-#' (e.g. an "Alleles" column such as "C/A"), if the column count is exactly
-#' one more than expected (chromosome + position + sample columns), that
-#' third column is dropped automatically.
+#' carry one or more extra non-sample columns right after chromosome/
+#' position (e.g. a single combined "Alleles" column such as "C/A", or
+#' separate "REF"/"ALT" columns), if the column count is exactly N more than
+#' expected (chromosome + position + sample columns), those N extra columns
+#' (positions 3 .. 2+N, immediately after chromosome/position and before the
+#' sample columns) are dropped automatically.
 #'
 #' @param path file path (may be gzipped)
 #' @param delimiter "auto", "tab", or "comma"
 #' @param af_sample_cols character vector of sample column names from the
 #'   allele-frequency matrix, in file column order; assigned positionally to
-#'   the weight matrix's data columns (after chromosome/position).
+#'   the weight matrix's data columns (after chromosome/position and any
+#'   extra annotation columns).
 #' @param description text used in error messages (default "weight matrix")
 #' @return data.table with columns CHROM_, POS_, <af_sample_cols...>
 read_weight_matrix_file <- function(path, delimiter = "auto", af_sample_cols, description = "weight matrix") {
@@ -160,10 +231,12 @@ read_weight_matrix_file <- function(path, delimiter = "auto", af_sample_cols, de
   if (nrow(dt) == 0) stop(sprintf("Input error: %s file is empty: %s", description, path), call. = FALSE)
 
   n_expected <- length(af_sample_cols) + 2
-  if (ncol(dt) == n_expected + 1) {
-    # Tolerate one extra non-sample column right after position (e.g. an
-    # "Alleles" column) for backward compatibility with such files.
-    dt[, V3 := NULL]
+  n_extra <- ncol(dt) - n_expected
+  if (n_extra > 0) {
+    # Tolerate n_extra non-sample column(s) right after chromosome/position
+    # (e.g. a combined "Alleles" column, or separate REF/ALT columns) for
+    # backward/forward compatibility with such files.
+    dt[, (paste0("V", 3:(2 + n_extra))) := NULL]
     setnames(dt, names(dt), paste0("V", seq_along(dt)))
   }
   if (ncol(dt) != n_expected) {

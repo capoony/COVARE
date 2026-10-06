@@ -1,64 +1,86 @@
-# HaplotypePCA
+# COVARE — COVariance of Allelic REsponses
 
-```
-evolutionary processes
-  -> haplotype-frequency changes
-  -> covariance among linked SNPs
-  -> low-dimensional allele-frequency structure
-  -> PCA-derived latent evolutionary trajectories
-  -> statistical inference
-```
+A window-based framework for recovering latent evolutionary trajectories
+from allele-frequency covariance.
 
-PCA is treated as an **estimator of latent evolutionary trajectories**, not
-as the evolutionary mechanism itself. The pipeline complements (does not
-replace) conventional SNP-wise selection scans, and explicitly separates
-unsupervised pattern discovery (PCA within genomic windows) from supervised
-hypothesis testing (mixed-effects models fitted to PC scores).
+COVARE partitions the genome into physical or SNP-count windows and runs
+PCA independently within each window to summarize coordinated
+allele-frequency variation among population-level samples (e.g. Pool-seq).
+The resulting PC scores — regional allele-frequency trajectories — are
+then tested against the experimental design (generation, treatment, their
+interaction, replicate structure, contrasts) with (G)LMMs. A parallel
+SNP-wise analysis on the same filtered variants provides the conventional
+single-marker complement: SNP-wise tests keep maximal resolution when one
+or a few variants dominate, while regional PCA can win when evidence is
+distributed across several correlated SNPs. PCA itself is unsupervised and
+is never interpreted as evidence for selection; inference happens only in
+the statistical modelling step. PC scores are not haplotype-frequency
+estimates and do not reconstruct haplotypes.
 
 ---
 
 ## 1. Overview
 
-The pipeline is orchestrated by `shell/main.sh`, which calls a sequence of
-modular Bash wrapper scripts, each of which in turn calls a focused R script.
-Bash is used for orchestration, dependency/logging/restart management; R is
-used for all statistical analysis (`lme4`, `glmmTMB`), PCA/SVD, and plotting
-(`ggplot2`); Python is not required.
+COVARE is orchestrated by `shell/main.sh`, which calls a sequence of
+modular Bash wrappers, each invoking a focused R script. Bash handles
+orchestration, dependency/logging/restart logic; R does all statistics
+(`lme4`, `lmerTest`, `glmmTMB`), PCA/SVD and plotting (`ggplot2`).
+Python is only needed for optional helpers outside the core stages
+(`scripts/sync2AF.py` SYNC→AF/depth conversion; SLiM input builders
+under `shell/simulations/`).
+
+Conceptually the workflow (Fig. 1 of the paper) is:
+
+1. Validate inputs and filter SNPs (stages 00–02).
+2. Branch into two complementary paths on the *same* filtered variants:
+   SNP-wise (G)LMMs per SNP (stage 03) and regional PCA → (G)LMMs on
+   PC scores (stages 04–06).
+3. Multiple-testing correction per test family (stage 07), integration
+   into candidate regions (stage 08), figures (stage 09) and an HTML
+   report (stage 10).
 
 ### Pipeline stages
 
-| # | Stage | Script | Notes |
-|---|-------|--------|-------|
-| 00 | Dependency check | `shell/00_check_dependencies.sh` | Verifies/installs R packages |
-| 01 | Input validation | `shell/01_validate_input.sh` | Delimiter/compression detection, coordinate & sample matching, missingness |
-| 02 | SNP filtering | `shell/02_filter_snps.sh` | Missingness, MAF, variance, weight, region filters |
-| 03 | SNP-wise models | `shell/03_snpwise_models.sh` | GLM/GLMM per SNP (gaussian/binomial/quasibinomial/betabinomial) |
-| 04 | Window definition | `shell/04_define_windows.sh` | Fixed physical (bp) and fixed SNP-count windows |
-| 05 | PCA per window | `shell/05_pca_windows.sh` | Centered (unscaled) SVD, eigenvalues, D_eff, D_norm |
-| 06 | PC-score models | `shell/06_pc_models.sh` | Gaussian mixed models fitted to selected PC scores |
-| 07 | Multiple testing | `shell/07_multiple_testing.sh` | BH or Storey q-value, stratified per test family |
-| 08 | Candidate regions | `shell/08_candidate_regions.sh` | Merges significant windows; SNP-wise vs. PCA overlap classification |
-| 09 | Figures | `shell/09_figures.sh` | Manhattan plots, genomic tracks, scree plots, heatmaps, etc. |
-| 10 | Report | `shell/10_report.sh` | Renders `R/run_report.Rmd` to HTML |
+| # | Stage | Script | Output dir | Notes |
+|---|-------|--------|------------|-------|
+| 00 | Dependency check | `shell/00_check_dependencies.sh` | `logs/` | Verifies/installs R packages |
+| 01 | Input validation | `shell/01_validate_input.sh` | `00_validation/` | Delimiter/compression detection, coordinate & sample matching, missingness |
+| 02 | SNP filtering | `shell/02_filter_snps.sh` | `01_filtered_data/` | Missingness, MAF, variance, weight, region filters |
+| 03 | SNP-wise models | `shell/03_snpwise_models.sh` | `02_snp_models/` | GLM/GLMM per SNP (gaussian/binomial/quasibinomial/betabinomial) |
+| 04 | Window definition | `shell/04_define_windows.sh` | `03_windows/` | Physical (bp) and SNP-count windows, overlapping via step size |
+| 05 | PCA per window | `shell/05_pca_windows.sh` | `04_pca/` | Centered (unscaled) SVD per window, eigenvalues, D_eff |
+| 06 | PC-score models | `shell/06_pc_models.sh` | `05_pc_models/` | Same experimental design fitted to PC scores (Gaussian mixed models) |
+| 07 | Multiple testing | `shell/07_multiple_testing.sh` | `06_multiple_testing/` | BH / Storey q-value / Bonferroni, stratified per test family |
+| 08 | Candidate regions | `shell/08_candidate_regions.sh` | `07_candidate_regions/` | Merges significant windows; SNP-wise vs. PCA overlap classification |
+| 09 | Figures | `shell/09_figures.sh` | `08_figures/` | Manhattan plots, genome tracks, scree, trajectories — numbered sub-dirs |
+| 10 | Report | `shell/10_report.sh` | `09_reports/` | Renders `R/run_report.Rmd` to HTML |
 
-
-All stages are restartable: each writes a completion marker under
-`<output_dir>/logs/.stage_complete_NN`, and `main.sh` skips already-completed
-stages unless `--force` is given.
+Stage 00 writes only to `logs/` (package manifest, `sessionInfo.txt`).
+Every other stage `NN` writes to its output dir and a completion marker
+`<output_dir>/logs/.stage_complete_NN`; `main.sh` skips completed stages
+unless `--force` is given, and `--from-stage` / `--stage` allow
+resume or single-stage runs.
 
 ---
 
 ## 2. Requirements
 
-* R (>= 4.0) with packages: `optparse`, `yaml`, `jsonlite`, `data.table`,
-  `R.utils`, `lme4`, `glmmTMB`, `Matrix`, `MASS`, `ggplot2`, `patchwork`,
-  `scales`, `viridisLite`, `future.apply`, `rmarkdown`, `knitr`.
+* R (>= 4.0) with packages (checked by stage 00, see
+  `R/check_dependencies.R`): `optparse`, `yaml`, `jsonlite`, `data.table`,
+  `R.utils`, `lme4`, `lmerTest`, `Matrix`, `MASS`, `car`, `ggplot2`,
+  `patchwork`, `scales`, `viridisLite`, `future.apply`, `rmarkdown`, `knitr`,
+  `glmmTMB` (required for `model.family: betabinomial`), `RhpcBLASctl`
+  (optional — caps per-worker BLAS threads; an env-var fallback is applied
+  automatically without it).
 
   Optional: `qvalue` (Bioconductor) for Storey q-values — the pipeline
   automatically falls back to Benjamini-Hochberg with a warning if it is
   not installed.
 * Bash >= 4 (associative arrays used in `main.sh`).
 * Standard Unix tools: `gzip`, `awk`.
+* Python (>= 3) only for optional converters outside the core pipeline
+  (`scripts/sync2AF.py` SYNC→AF/depth conversion; `shell/simulations/…`
+  SLiM input builders).
 
 Dependencies are checked/installed automatically by stage 00:
 
@@ -68,44 +90,56 @@ bash shell/main.sh --config <config.yaml> --stage check_dependencies --install-d
 
 ---
 
-## 3. Quick start: run the end-to-end test
+## 3. Quick start: run the end-to-end synthetic test
 
-Generate the synthetic test dataset (3 chromosomes: a neutral region, a
-region with one dominant coordinated haplotype trajectory, and a region with
-two independent trajectories; 2 treatments x 4 replicates x 4 generations =
-32 samples):
+Generate the synthetic test dataset with `R/make_synthetic_dataset.R`
+(3 chromosomes: `neutral` drift-only negative control, `rank1` one dominant
+coordinated trajectory under Hot, `rank2` two independent trajectories;
+2 treatments x 4 replicates x 4 generations = 32 samples with
+Pool-seq-like binomial sampling noise; writes `allele_frequencies.tsv`,
+`depth.tsv`, `metadata.csv`):
 
 ```bash
-cd /media/inter/mkapun/projects/HaplotypePCA
-bash shell/make_test_data.sh --outdir test/data --seed 42
+mkdir -p test/data
+Rscript R/make_synthetic_dataset.R --outdir test/data --seed 42
 ```
 
-Run the full pipeline on the test data:
+Create a config for it (copy the template and point `paths.af_matrix`,
+`paths.metadata`, `paths.weight_matrix`, `paths.output_dir` at the files
+above), then run the full pipeline:
 
 ```bash
-bash shell/main.sh --config test/config/test_config.yaml --install-deps
+cp config/pipeline_config.yaml config/test_synthetic.yaml
+# edit config/test_synthetic.yaml paths to test/data/...
+bash shell/main.sh --config config/test_synthetic.yaml --install-deps
 ```
 
 Open the final report:
 
 ```bash
-xdg-open test/results/09_reports/pipeline_summary_report.html
+xdg-open <your_output_dir>/09_reports/pipeline_summary_report.html
 ```
 
-Typical runtime for the test dataset (3 chromosomes, ~900 SNPs, 87 windows,
-32 samples): a few minutes on 4 threads.
+Typical runtime for the synthetic dataset (3 chromosomes, ~900 SNPs, 32
+samples): a few minutes on a few threads.
 
 
 ---
 
 ## 4. Running a real analysis
 
-An example configuration (`config/pipeline_config.yaml`) is preconfigured to
-analyse the real Barghi et al. (2017) *Drosophila* Evolve-and-Resequence
-dataset shipped in `data/Barghi_2017/`:
+`config/pipeline_config.yaml` is a fully documented **template with
+placeholder paths** (`/path/to/your/...`) — edit it for your dataset.
+Ready-to-run configs for the bundled empirical datasets live under
+`results/EmiricalAnalyses/config/` (e.g. `tobler_2014_config.yaml`,
+`martins_2014_config.yaml`, `barghi_2017_config.yaml`,
+`pristionchus_2025_config.yaml`), with input data under `data/`
+(`data/Tobler_2014/`, `data/Barghi_2017/`, `data/Martins_2014/`,
+`data/pristionchus_2025/`, `data/RecombinationMap/`). Or run all bundled
+empirical analyses at once:
 
 ```bash
-bash shell/main.sh --config config/pipeline_config.yaml --install-deps
+bash shell/EmpiricalAnalyses/run_all_datasets.sh --install-deps
 ```
 
 To analyse your own dataset, copy the example config and edit the paths and
@@ -159,9 +193,13 @@ sections:
 * `model` — fixed/random-effect formulas, focal term, family, and whether to
   use the weight matrix as a binomial denominator.
 * `windows` — one or more physical (bp) and/or SNP-count window definitions.
-* `pca` — scaling flag (default `false`, per the source document) and PC
-  selection strategy.
-* `multiple_testing` — BH or qvalue.
+* `pca` — centering/scaling and optional allele-frequency transform, plus
+   the PC selection strategy. By default PCA centers without scaling on raw
+   allele frequencies and the pipeline reports the first two PC axes (see
+   section 8).
+* `multiple_testing` — BH, qvalue, or bonferroni (other base-R `p.adjust`
+  families such as `holm`, `hochberg`, `hommel`, `BY`, `fdr` are also accepted;
+  see `R/lib_fdr.R`).
 
 * `compute` — thread count and random seed.
 * `plotting` — chromosome order and output formats.
@@ -246,16 +284,28 @@ allele frequency as a continuous [0, 1] proportion.
 ## 7. Output structure
 
 ```
-results/  (or test/results/ for the test run)
+results/  (whatever `paths.output_dir` points at)
 ├── 00_validation/        validation_report.txt, missingness tables, removed samples
 ├── 01_filtered_data/      filtering_report.txt, removed_snps.tsv, filtered_data.rds
 ├── 02_snp_models/         snpwise_results.tsv (per-SNP GLM/GLMM results)
 ├── 03_windows/            windows.tsv (all enumerated windows + stats)
 ├── 04_pca/                windows_pca_summary.tsv, eigenvalues_long.tsv, pc_scores_long.tsv
 ├── 05_pc_models/          pc_model_results.tsv (Gaussian models on PC scores)
-├── 06_multiple_testing/   *_adjusted.tsv (BH/qvalue-corrected p-values)
+├── 06_multiple_testing/   *_adjusted.tsv (BH/qvalue/bonferroni-corrected p-values)
 ├── 07_candidate_regions/  candidate_regions.tsv (merged, classified regions)
-├── 08_figures/            Manhattan plots, genomic tracks, scree plots, heatmaps, etc.
+├── 08_figures/            figures, grouped into sub-directories (see section 7.1)
+│   ├── 01_snpwise_manhattan/
+│   ├── 02_snpwise_manhattan_contrasts/
+│   ├── 03_pca_manhattan/<window_definition>/
+│   ├── 04_pca_manhattan_contrasts/<window_definition>/
+│   ├── 05_genome_tracks/<window_definition>/
+│   ├── 06_compound_manhattan/
+│   ├── 07_scree/
+│   ├── 08_pc_trajectories/<window_definition>/
+│   ├── 09_pc_trajectories_contrasts/<window_definition>/
+│   ├── 10_snp_trajectories/<window_definition>/
+│   ├── 11_snp_trajectories_contrasts/<window_definition>/
+│   └── 12_candidate_regions/
 ├── 09_reports/            pipeline_summary_report.html
 └── logs/                  main_*.log, package_versions.csv, sessionInfo.txt, stage markers
 ```
@@ -264,18 +314,59 @@ results/  (or test/results/ for the test run)
 Every stage produces both machine-readable long-format tables (`*.tsv`) and,
 where applicable, compact summary tables suitable for manuscript figures.
 
+### 7.1 Figure sub-directories and the PC-axis limit
+
+A full-dataset run produces one figure per **PC x window definition x focal
+term (or contrast)** for several figure families, which easily amounts to
+thousands of files. All figures therefore live in the numbered
+sub-directories of `08_figures/` listed above rather than in `08_figures/`
+itself; figure families that are crossed with window definition are nested
+one level deeper into a per-window-definition sub-directory named after the
+sanitized window definition (e.g.
+`08_figures/03_pca_manhattan/physical_sz50000_st10000/`). File names are
+unchanged and still contain the window definition, PC, focal term and/or
+contrast, so a figure stays unambiguous when copied out of its directory.
+
+In addition, every per-PC figure (PCA-window Manhattan, PC-score
+trajectories, SNP-level allele-frequency trajectories, and their per-contrast
+counterparts) is limited to the first `pca.pc_selection.n_pcs` PC axes, in
+numeric order (PC1, PC2, ..., PC10, ...). With the default `n_pcs: 2` only
+PC1 and PC2 figures are drawn; set `n_pcs: 0` to draw every PC present in
+the results. This limit is applied by `R/run_figures.R` (**plotting only**):
+model fitting and all machine-readable result tables continue to cover every
+PC retained by `pca.pc_selection`. The scree plot is deliberately exempt,
+since it visualizes the full eigenvalue spectrum used to choose the number
+of PCs. The leading-PC variance track shows the first min(2, `n_pcs`) PCs of
+each window definition.
+
 ---
 
 ## 8. Statistical conventions and documented assumptions
 
-Following `doc/FullDokumentation.tex`, and flagged explicitly because the
-document does not specify every implementation detail:
+Following the COVARE methods (dimensionality reduction separated from
+statistical inference), and flagged explicitly because the defaults matter
+for interpretation:
 
 * **PCA centers but does not scale by default** (`pca.scale: false`).
   Scaling is available only as an explicit sensitivity analysis.
-* **Effective dimensionality**: `D_eff = (sum(lambda))^2 / sum(lambda^2)`
-  (participation ratio) computed over all non-zero eigenvalues;
-  `D_norm = D_eff / rank`.
+* **PCA operates on raw allele frequencies by default** (`pca.transform:
+  "none"`). An optional logit transform (`pca.transform: "logit"`) can be
+  requested to variance-stabilize allele frequencies before centering/SVD;
+  values are clipped to `[logit_epsilon, 1 - logit_epsilon]`
+  (`pca.logit_epsilon`, default `0.001`) before applying `qlogis()`, since
+  AF = 0 or 1 would otherwise map to +-Infinity. This is applied per window,
+  after complete-case filtering and before centering, so it composes with
+  `pca.scale` (e.g. logit + scale is a valid combination for sensitivity
+  analyses). Off by default so existing configs/results are unaffected.
+* **Effective dimensionality** `D_eff` is a *descriptive* measure of local
+  covariance complexity, not an estimate of haplotype number, selected loci,
+  or recombination rate. With normalized eigenvalue weights
+  `w_i = lambda_i / sum(lambda)`, `D_eff = 1 / sum(w_i^2)` (participation
+  ratio over all non-zero eigenvalues); `D_norm = D_eff / rank`. Low D_eff
+  means covariance is concentrated in few dominant dimensions; in the paper,
+  D_eff correlates positively with recombination rate and drops near some
+  inversion breakpoints, supporting a linkage interpretation — but
+  recombination is only one of several processes shaping local covariance.
 * **Binomial SNP-wise models**: when a weight/depth matrix is supplied, the
   proper count formulation `cbind(successes, failures)` is used; otherwise
   the pipeline falls back to treating the frequency as a continuous
@@ -333,6 +424,42 @@ document does not specify every implementation detail:
 
   level (global filtering stage) and the window level (any SNP row with a
   missing value within a window is dropped before PCA).
+* **Figures and multiple testing are consistent by construction.** Every
+  Manhattan-style figure produced by stage 09 (`01_snpwise_manhattan`,
+  `02_snpwise_manhattan_contrasts`, `03_pca_manhattan`,
+  `04_pca_manhattan_contrasts`, `06_compound_manhattan`) plots the **raw**
+  `p_value` on its natural `-log10(p)` scale (plotting `p_adj` directly
+  would squash the vast majority of non-significant tests into a flat wall
+  of points at y = 0), but multiple testing is still fully reflected: the
+  dashed threshold line is drawn at the Bonferroni-adjusted alpha
+  (`-log10(alpha_sig / family_n)`, computed from the genome-wide test
+  family, per focal term, or per window definition x PC x contrast, over
+  **all** chromosomes), and the highlighted SNPs/windows are exactly the
+  rows with `p_adj < 0.05` in the stage 07 output
+  (`06_multiple_testing/*_adjusted.tsv`, corrected with
+  `multiple_testing.method`), i.e. exactly the windows that stage 08 merges
+  and classifies into `07_candidate_regions/candidate_regions.tsv` and
+  `candidate_regions_by_contrast.tsv`. Two consequences are worth keeping in
+  mind when reading a figure:
+  - Figures show only the chromosomes listed in `plotting.chroms` (by
+    default the 5 major arms), whereas the correction families are
+    genome-wide; each panel's subtitle therefore states how many of the
+    family's tests are actually shown (e.g. "12 066 of 12 790 tests of this
+    family shown"). A candidate region on an unplotted scaffold/Y is a
+    genuine stage-08 region that the figure simply cannot display.
+  - PCA-window figures are drawn per PC and capped at the first
+    `pca.pc_selection.n_pcs` axes (see 7.1). Stage 08 builds candidate
+    regions SEPARATELY per PC (grouped by the `pc` column, never
+    pooling/min-ing `p_adj` across PCs), matching the per-PC Bonferroni
+    families of stage 07, so a region reported "for PC1" is driven only by
+    PC1's own `p_adj` and is exactly the set of windows highlighted in the
+    PC1 figure (same for PC2, PC3, ...), subject only to the
+    `pca.pc_selection.n_pcs` plotting cap.
+  A figure is thus always a *subset*, never a *superset*, of the
+  genome-wide significant set for the PCs it draws - figures must not be
+  used as the primary source for candidate windows on unplotted
+  chromosomes/PCs, but the significant sets they do show agree exactly with
+  stage 08's per-PC candidate regions.
 
 ---
 
@@ -351,7 +478,7 @@ document does not specify every implementation detail:
 | `05_pc_models/pc_model_results.tsv` | One row per window x PC: model results (see above) |
 | `06_multiple_testing/*_adjusted.tsv` | Same tables with an added `p_adj` column |
 | `07_candidate_regions/candidate_regions.tsv` | Merged significant regions with SNP-overlap and dimensionality classification |
-| `08_figures/*` | All figures in the configured formats (PDF/PNG) |
+| `08_figures/<subdir>/*` | All figures in the configured formats (PDF/PNG), grouped into the numbered sub-directories listed in section 7.1 |
 | `09_reports/pipeline_summary_report.html` | Final consolidated HTML report |
 
 
@@ -360,26 +487,25 @@ document does not specify every implementation detail:
 ## 10. Project structure
 
 ```
-HaplotypePCA/
+COVARE_project/
 ├── config/
-│   └── pipeline_config.yaml       # documented example configuration
+│   └── pipeline_config.yaml       # documented configuration template
 ├── shell/                          # Bash orchestration
 │   ├── main.sh                    # master orchestrator
 │   ├── lib_common.sh              # logging, stage markers, config parsing
 │   ├── 00_check_dependencies.sh ... 10_report.sh
-
-│   └── make_test_data.sh
+│   ├── EmpiricalAnalyses/         # bundled empirical-dataset runners
+│   └── simulations/               # SLiM simulation + validation bundles
 ├── R/                              # R analysis scripts and libraries
 │   ├── lib_config.R, lib_io.R, lib_windows.R, lib_pca.R, lib_models.R, lib_fdr.R
 │   ├── run_validate_input.R ... run_figures.R
 │   ├── render_report.R, run_report.Rmd
-│   └── make_synthetic_dataset.R
-├── test/
-│   ├── config/test_config.yaml
-│   └── data/                      # generated by make_test_data.sh
-├── data/                           # real example datasets (Barghi_2017, etc.)
-├── doc/FullDokumentation.tex       # theoretical framework (unmodified)
-└── results/ (or test/results/)     # pipeline output (created at runtime)
+│   └── make_synthetic_dataset.R   # synthetic end-to-end test-data generator
+├── data/                           # bundled example datasets (Tobler_2014,
+│                                   # Barghi_2017, Martins_2014, …)
+├── doc/                            # theory/manuscript drafts (legacy docs;
+│                                   # the paper text governs interpretation)
+└── results/                        # pipeline output (created at runtime)
 ```
 
 ---

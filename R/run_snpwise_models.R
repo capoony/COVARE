@@ -14,6 +14,17 @@
 # Generation:Treatment); a single model is fit per SNP, and one output row
 # is produced per SNP x focal_term combination (see the `focal_term` column).
 #
+# If model.contrasts is configured (generic treatment-specific temporal
+# slope contrasts - see lib_config.R/lib_models.R), the SAME single fitted
+# model per SNP is ALSO used to estimate every treatment-level temporal
+# slope and every configured contrast (arbitrary linear combination of
+# slopes), written to snpwise_slopes.tsv and snpwise_contrasts.tsv
+# respectively. No refitting occurs; contrasts are evaluated from the
+# fitted model's own coefficients/vcov. If model.contrasts is absent/empty,
+# these two files are still written (with zero rows) and downstream stages
+# transparently skip contrast-based processing - i.e. legacy behaviour is
+# fully preserved.
+#
 # Usage:
 #   Rscript run_snpwise_models.R --config <config.yaml>
 # ==============================================================================
@@ -50,7 +61,7 @@ weight <- d$weight
 sample_cols <- d$sample_cols
 meta <- d$metadata
 
-cat(sprintf("=== HaplotypePCA :: Stage 03 - SNP-wise models ===\n"))
+cat(sprintf("=== COVARE :: Stage 03 - SNP-wise models ===\n"))
 cat(sprintf("SNPs to test: %d ; samples: %d\n", nrow(af), length(sample_cols)))
 
 focal_terms <- cfg$model$focal_term
@@ -75,6 +86,31 @@ if (family %in% c("binomial", "betabinomial") && !use_weights) {
       "      continuous allele frequency directly as a quasi-proportion response.\n",
       "      This is a conservative fallback; for statistically rigorous binomial\n",
       "      inference, supply a weight/depth matrix and set use_weights_as_denominator: true.\n")
+}
+
+# ------------------------------------------------------------------------------
+# Generic treatment-specific temporal slope contrasts (optional; see
+# lib_config.R/lib_models.R). If model.contrasts is not configured, this
+# block is a no-op and the pipeline behaves exactly as before.
+# ------------------------------------------------------------------------------
+contrasts_cfg <- cfg$model$contrasts
+time_variable <- cfg$model$time_variable
+treatment_variable <- cfg$model$treatment_variable
+if (has_model_contrasts(cfg)) {
+  if (is.null(time_variable) || !nzchar(time_variable) ||
+      is.null(treatment_variable) || !nzchar(treatment_variable)) {
+    stop("Config error: model.contrasts is set but model.time_variable and/or ",
+         "model.treatment_variable is missing; both are required to evaluate slope contrasts.",
+         call. = FALSE)
+  }
+  if (!(treatment_variable %in% names(meta))) {
+    stop("Config error: model.treatment_variable '", treatment_variable,
+         "' is not a column in the metadata.", call. = FALSE)
+  }
+  observed_levels <- unique(as.character(meta[[treatment_variable]]))
+  validate_contrasts_against_levels(contrasts_cfg, observed_levels)
+  cat(sprintf("Generic slope contrasts configured: %s (time_variable = %s, treatment_variable = %s)\n",
+              paste(names(contrasts_cfg), collapse = ", "), time_variable, treatment_variable))
 }
 
 # Increase the future.globals.maxSize limit: with many SNPs/samples, the
@@ -111,13 +147,16 @@ fit_snp <- function(i) {
 
   res <- tryCatch(
     fit_one_model(df, response_expr, cfg$model$fixed_formula, cfg$model$random_formula %||% "", family, focal_terms,
-                  treatment_cols = cfg$samples$treatment_col, replicate_col = cfg$samples$replicate_col),
+                  treatment_cols = cfg$samples$treatment_col, replicate_col = cfg$samples$replicate_col,
+                  time_variable = time_variable, treatment_variable = treatment_variable, contrasts = contrasts_cfg),
     error = function(e) list(
 
       n_obs = sum(ok), converged = FALSE, warning_msg = NA_character_,
       error_msg = conditionMessage(e), model_family = family,
       failure_code = "unexpected_error",
-      term_stats = empty_focal_term_stats(focal_terms, "unexpected_error")
+      term_stats = empty_focal_term_stats(focal_terms, "unexpected_error"),
+      slopes = empty_slope_stats(),
+      contrasts = empty_contrast_stats(names(contrasts_cfg), "unexpected_error")
     )
   )
   res
@@ -152,10 +191,56 @@ n_converged <- sum(results_dt$converged, na.rm = TRUE)
 cat(sprintf("SNP-wise modeling complete: %d SNPs x %d focal term(s) tested, %d converged rows, %d failed/flagged rows.\n",
             n_snp, length(focal_terms), n_converged, n_failed))
 
+# ------------------------------------------------------------------------------
+# Generic treatment-specific temporal slope contrasts: tidy per-SNP x
+# treatment-level slope table, and per-SNP x contrast table (see
+# lib_models.R:compute_slope_contrasts()). Written unconditionally (with
+# zero rows if contrasts are not configured) so downstream stages have a
+# stable file to check for existence/row count.
+# ------------------------------------------------------------------------------
+slopes_dt <- rbindlist(lapply(seq_len(n_snp), function(i) {
+  r <- results_list[[i]]
+  sl <- r$slopes %||% empty_slope_stats()
+  if (nrow(sl) == 0) return(NULL)
+  data.table(
+    CHROM = af$CHROM_[i], POS = af$POS_[i],
+    SNP_ID = if (!is.null(af$SNP_ID)) af$SNP_ID[i] else NA_character_,
+    level = sl$level, estimate = sl$estimate, std_error = sl$std_error,
+    statistic = sl$statistic, df_denom = sl$df_denom, p_value = sl$p_value,
+    failure_code = sl$failure_code
+  )
+}), fill = TRUE)
+if (nrow(slopes_dt) == 0) slopes_dt <- data.table()
+fwrite(slopes_dt, file.path(out_dir, "snpwise_slopes.tsv"), sep = "\t")
+
+contrasts_dt <- rbindlist(lapply(seq_len(n_snp), function(i) {
+  r <- results_list[[i]]
+  ct <- r$contrasts %||% empty_contrast_stats()
+  if (nrow(ct) == 0) return(NULL)
+  data.table(
+    CHROM = af$CHROM_[i], POS = af$POS_[i],
+    SNP_ID = if (!is.null(af$SNP_ID)) af$SNP_ID[i] else NA_character_,
+    contrast = ct$contrast, estimate = ct$estimate, std_error = ct$std_error,
+    statistic = ct$statistic, df_denom = ct$df_denom, p_value = ct$p_value,
+    failure_code = ct$failure_code
+  )
+}), fill = TRUE)
+if (nrow(contrasts_dt) == 0) contrasts_dt <- data.table()
+fwrite(contrasts_dt, file.path(out_dir, "snpwise_contrasts.tsv"), sep = "\t")
+
+if (nrow(contrasts_dt) > 0) {
+  cat(sprintf("SNP-wise slope contrasts complete: %d SNPs x %d contrast(s) tested.\n",
+              n_snp, length(contrasts_cfg)))
+} else {
+  cat("NOTE: no model.contrasts configured; snpwise_slopes.tsv / snpwise_contrasts.tsv written with zero rows.\n")
+}
+
 summary_dt <- data.table(
-  metric = c("n_snp_tested", "n_converged", "n_failed", "family", "fixed_formula", "random_formula", "focal_terms"),
+  metric = c("n_snp_tested", "n_converged", "n_failed", "family", "fixed_formula", "random_formula", "focal_terms",
+             "time_variable", "treatment_variable", "contrasts"),
   value = c(n_snp, n_converged, n_failed, family, cfg$model$fixed_formula, cfg$model$random_formula %||% "",
-            paste(focal_terms, collapse = ";"))
+            paste(focal_terms, collapse = ";"), time_variable %||% "", treatment_variable %||% "",
+            paste(names(contrasts_cfg), collapse = ";"))
 )
 fwrite(summary_dt, file.path(out_dir, "snpwise_summary.tsv"), sep = "\t")
 

@@ -1,9 +1,9 @@
 # ==============================================================================
-# HaplotypePCA pipeline configuration template
+# COVARE pipeline configuration template
 # ==============================================================================
 #
 # This file is the fully documented *template* for every user-configurable
-# parameter of the HaplotypePCA pipeline described in doc/FullDokumentation.tex.
+# parameter of the COVARE pipeline. 
 # All file paths under `paths:` are generic placeholders: replace them with the
 # locations for YOUR dataset before running the pipeline. The sample, model,
 # and window settings shown are the recommended defaults; adjust to taste.
@@ -22,7 +22,7 @@
 #   relative to the directory from which shell/main.sh is invoked (the caller
 #   CWD), NOT relative to the location of the config file. Running
 #   `bash shell/main.sh --config config/my_analysis.yaml` from the project root
-#   therefore resolves `data/...` and `results/...` correctly.
+#   therefore resolves `datapaper/data/...` and `datapaper/results/...` correctly.
 #
 # ==============================================================================
 # RESULTS LAYOUT
@@ -30,8 +30,8 @@
 #   The output_dir points at a root directory; the pipeline creates the
 #   sub-directories 00_validation ... 09_reports and logs/ underneath it
 #   automatically. By convention, empirical-analysis results live under
-#   results/EmiricalAnalyses/ (one directory per dataset) and simulation
-#   results under results/simulations/.
+#   datapaper/results/EmiricalAnalyses/ (one directory per dataset) and simulation
+#   results under datapaper/results/simulations/.
 # ==============================================================================
 
 paths:
@@ -117,6 +117,10 @@ model:
   focal_term: "Generation:Treatment"
 
   # Family for the SNP-wise model: gaussian | binomial | quasibinomial | betabinomial
+  # betabinomial is fit with glmmTMB::glmmTMB(family = betabinomial()) (stage 00
+  # checks/installs glmmTMB) and, combined with use_weights_as_denominator: true
+  # and a weight/depth matrix, models cbind(successes, failures) counts while the
+  # beta-binomial dispersion parameter absorbs extra-binomial variance.
   family: "binomial"
 
   # If TRUE and a weight_matrix is supplied, the weight/depth matrix is used as
@@ -138,14 +142,36 @@ windows:
 # ==============================================================================
 pca:
   scale: false                  # sensitivity analysis only; primary analysis centers, does not scale
+  transform: "none"             # none | logit; optional per-window allele-frequency transform
+                                 # applied BEFORE centering/SVD. "logit" maps AF in (0,1) to the
+                                 # real line via qlogis(), after clipping to [logit_epsilon,
+                                 # 1 - logit_epsilon] to avoid +-Inf at AF = 0/1. Default "none"
+                                 # (raw allele frequencies) leaves existing results unaffected.
+  logit_epsilon: 0.001           # clipping margin used only when transform: "logit"; must be in (0, 0.5)
   pc_selection:
     strategy: "cumulative_variance"   # fixed | individual_up_to | cumulative_variance | eigenvalue_threshold | all_nonzero
-    n_pcs: 2                          # used by "fixed" and "individual_up_to"
+    n_pcs: 2                          # used by "fixed" / "individual_up_to" to cap the
+                                      # number of RETAINED PCs, and by stage 09 as the
+                                      # maximum number of PC AXES PLOTTED per per-PC
+                                      # figure family (numeric order: PC1, PC2, ...,
+                                      # PC10, ...). 0 = no cap on the plotted axes.
+                                      # Plotting-only: model fitting/results always
+                                      # cover every PC retained by `strategy`.
     cum_var_threshold: 0.80          # used by "cumulative_variance"
 
 # ==============================================================================
 multiple_testing:
-  method: "BH"                  # BH | qvalue
+  method: "BH"                  # BH | qvalue | bonferroni  (case-insensitive)
+                                #   BH:         Benjamini-Hochberg FDR (base R)
+                                #   qvalue:     Storey q-values (needs the
+                                #               Bioconductor 'qvalue' package;
+                                #               falls back to BH with a warning
+                                #               if it is unavailable)
+                                #   bonferroni: Bonferroni FWER correction
+                                #               (base R p.adjust; most
+                                #               conservative option)
+                                # Also accepted: holm, hochberg, hommel, BY,
+                                # fdr (base-R p.adjust families; see R/lib_fdr.R)
 
 # ==============================================================================
 compute:
@@ -160,6 +186,15 @@ plotting:
   #   chroms: ["X", "2L", "2R", "3L", "3R"]
   chroms: []
   formats: ["pdf", "png"]       # output formats for plots
+                                #
+                                # NOTE: figures are written into numbered
+                                # sub-directories of 08_figures/ (one per figure
+                                # family, nested one level deeper per window
+                                # definition for PCA-derived families) instead of
+                                # into 08_figures/ itself, and per-PC figure
+                                # families are capped at pca.pc_selection.n_pcs
+                                # PC axes. See README.md section 7.1 and the
+                                # header of R/run_figures.R.
 
 # ==============================================================================
 runtime:

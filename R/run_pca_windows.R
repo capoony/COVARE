@@ -48,11 +48,16 @@ d <- readRDS(win_data$filtered_data_path)
 af_mat_full <- as.matrix(d$af[, d$sample_cols, with = FALSE])
 sample_cols <- d$sample_cols
 
-cat("=== HaplotypePCA :: Stage 05 - PCA within windows ===\n")
+cat("=== COVARE :: Stage 05 - PCA within windows ===\n")
 cat(sprintf("Total windows to process: %d\n", nrow(wins)))
 
 pc_sel_cfg <- cfg$pca$pc_selection
 scale_pca <- isTRUE(cfg$pca$scale)
+transform_pca <- cfg$pca$transform %||% "none"
+logit_epsilon <- cfg$pca$logit_epsilon %||% 0.001
+if (transform_pca == "logit") {
+  cat(sprintf("Applying logit transform to window allele-frequency matrices before PCA (epsilon = %g).\n", logit_epsilon))
+}
 
 plan(multisession, workers = max(1, as.integer(cfg$compute$threads)))
 
@@ -72,6 +77,13 @@ process_window <- function(i) {
   if (nrow(sub) < 2 || ncol(sub) < 3) {
     base_row$status <- "insufficient_data"
     return(list(summary = base_row, scores = NULL, loadings = NULL))
+  }
+
+  # Optional logit transform, applied per window AFTER complete-case
+  # filtering but BEFORE centering/SVD (pca.transform: "logit"; default
+  # "none" leaves raw allele frequencies unchanged - see lib_pca.R).
+  if (transform_pca == "logit") {
+    sub <- logit_transform_matrix(sub, epsilon = logit_epsilon)
   }
 
   pca_res <- tryCatch(pca_window(sub, scale = scale_pca), error = function(e) {

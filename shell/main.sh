@@ -2,12 +2,14 @@
 # ==============================================================================
 # main.sh
 #
-# Master orchestrator for the HaplotypePCA pipeline, implementing the
-# analytical framework described in doc/FullDokumentation.tex:
+# Master orchestrator for the COVARE pipeline
 #
-#   evolutionary processes -> haplotype-frequency changes -> covariance among
-#   linked SNPs -> low-dimensional allele-frequency structure -> PCA-derived
-#   latent evolutionary trajectories -> statistical inference.
+# COVARE (COVariance of Allelic REsponses): a window-based framework for
+# recovering latent evolutionary trajectories from allele-frequency
+# covariance. Local PCA summarizes coordinated allele-frequency variation
+# within genomic windows; the resulting PC scores are then tested against
+# the experimental design. PCA is unsupervised dimensionality reduction,
+# not evidence for selection - inference happens in the statistical models.
 #
 # Runs, in order:
 #   00 check_dependencies    - verify/install required R packages
@@ -105,7 +107,7 @@ CFG_FORCE=$(cfg_get "runtime.force_overwrite" "$CONFIG_ABS" "false")
 [[ "$FORCE" == "false" ]] && FORCE=$(to_bool "$CFG_FORCE")
 
 log_info "=============================================================="
-log_info " HaplotypePCA pipeline"
+log_info "COVARE pipeline"
 log_info " Config:      $CONFIG_ABS"
 log_info " Output dir:  $OUTPUT_DIR"
 log_info " Dry run:     $DRY_RUN"
@@ -207,7 +209,7 @@ for i in "${!STAGE_IDS[@]}"; do
 done
 
 log_info "=============================================================="
-log_info " HaplotypePCA pipeline completed successfully."
+log_info "COVARE pipeline completed successfully."
 log_info " Final report: ${OUTPUT_DIR}/09_reports/pipeline_summary_report.html"
 log_info "=============================================================="
 exit 0

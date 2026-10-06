@@ -28,7 +28,7 @@ cfg <- load_pipeline_config(opt$config)
 out_dir <- file.path(cfg$paths$output_dir, "09_reports")
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-cat("=== HaplotypePCA :: Stage 10 - Final report ===\n")
+cat("=== COVARE :: Stage 10 - Final report ===\n")
 
 
 # ------------------------------------------------------------------------------

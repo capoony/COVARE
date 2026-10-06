@@ -39,7 +39,7 @@ if (!file.exists(filtered_path)) {
 }
 d <- readRDS(filtered_path)
 
-cat("=== HaplotypePCA :: Stage 04 - Window definition ===\n")
+cat("=== COVARE :: Stage 04 - Window definition ===\n")
 cat(sprintf("Chromosomes: %d ; total SNPs: %d\n", length(unique(d$af$CHROM_)), nrow(d$af)))
 
 wins <- build_all_windows(d$af, cfg$windows)

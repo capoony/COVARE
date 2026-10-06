@@ -176,7 +176,11 @@ load_pipeline_config <- function(path, base_dir = NULL) {
     random_formula = "",
     focal_term = "Generation:Treatment",
     family = "binomial",
-    use_weights_as_denominator = TRUE
+    use_weights_as_denominator = TRUE,
+    time_variable = NULL,
+    treatment_variable = NULL,
+    reference_level = NULL,
+    contrasts = NULL
   ), cfg$model %||% list())
 
   # focal_term may be given as a single string or as a YAML list of strings,
@@ -187,6 +191,39 @@ load_pipeline_config <- function(path, base_dir = NULL) {
   # Normalize to a plain character vector so downstream stages can extract
   # and report results for every listed term from the SAME fitted model.
   cfg$model$focal_term <- as.character(unlist(cfg$model$focal_term))
+
+  # model.family: gaussian | binomial | quasibinomial | betabinomial.
+  # betabinomial is an overdispersed binomial count model fit via
+  # glmmTMB::glmmTMB(family = betabinomial()) (see lib_models.R) and is the
+  # recommended family for Pool-seq allele counts with known sequencing
+  # depth: together with use_weights_as_denominator: true and a supplied
+  # weight/depth matrix it uses the proper cbind(successes, failures) count
+  # formulation while absorbing extra-binomial variance. Common spelling
+  # variants are normalized here so downstream stages can compare against
+  # the single canonical name "betabinomial".
+  fam <- tolower(as.character(cfg$model$family %||% "binomial"))
+  if (fam %in% c("beta_binomial", "beta-binomial")) fam <- "betabinomial"
+  allowed_families <- c("gaussian", "binomial", "quasibinomial", "betabinomial")
+  if (!fam %in% allowed_families) {
+    stop("Config error: model.family must be one of: ", paste(allowed_families, collapse = ", "),
+         ". Got: '", cfg$model$family, "'.", call. = FALSE)
+  }
+  cfg$model$family <- fam
+  if (fam == "betabinomial" && !requireNamespace("glmmTMB", quietly = TRUE)) {
+    stop("Config error: model.family = 'betabinomial' requires the R package 'glmmTMB', ",
+         "which is not installed. Run stage 00 (shell/00_check_dependencies.sh / main.sh ",
+         "--install-deps) or install it manually with install.packages(\"glmmTMB\").",
+         call. = FALSE)
+  }
+
+  # --- model: generic treatment-specific temporal slope contrasts (optional) ---
+  # Contrasts are arbitrary linear combinations of treatment-specific
+  # temporal slopes, defined ONLY here in the config (never hard-coded in
+  # R). If absent/empty, the pipeline behaves exactly as before (focal_term
+  # only). See normalize_model_contrasts()/validate_model_contrasts() below,
+  # and compute_slope_contrasts() in lib_models.R for the shared evaluation
+  # code used by both SNP-wise and PCA-window analyses.
+  cfg$model$contrasts <- normalize_model_contrasts(cfg$model$contrasts)
 
   # --- windows ---
   if (is.null(cfg$windows)) stop("Config error: 'windows' section missing.", call. = FALSE)
@@ -200,12 +237,46 @@ load_pipeline_config <- function(path, base_dir = NULL) {
   # --- pca ---
   cfg$pca <- modifyList(list(
     scale = FALSE,
+    transform = "none",           # none | logit; optional per-window AF transform applied
+                                   # BEFORE centering/SVD (see lib_pca.R::logit_transform_matrix()).
+                                   # Off by default so existing configs/results are unaffected.
+    logit_epsilon = 0.001,        # clipping margin (0, epsilon) / (1-epsilon, 1) used to keep
+                                   # logit(af) finite when transform: "logit" is requested.
     pc_selection = list(strategy = "cumulative_variance", n_pcs = 2, cum_var_threshold = 0.8)
   ), cfg$pca %||% list())
 
-  # --- multiple_testing ---
+  # pca.transform: validate against the supported set so typos fail fast at
+  # config-load time rather than silently falling back to "none" deep inside
+  # stage 05.
+  cfg$pca$transform <- tolower(as.character(cfg$pca$transform %||% "none"))
+  allowed_pca_transforms <- c("none", "logit")
+  if (!cfg$pca$transform %in% allowed_pca_transforms) {
+    stop("Config error: pca.transform must be one of: ", paste(allowed_pca_transforms, collapse = ", "),
+         ". Got: '", cfg$pca$transform, "'.", call. = FALSE)
+  }
+  cfg$pca$logit_epsilon <- as.numeric(cfg$pca$logit_epsilon %||% 0.001)
+  if (is.na(cfg$pca$logit_epsilon) || cfg$pca$logit_epsilon <= 0 || cfg$pca$logit_epsilon >= 0.5) {
+    stop("Config error: pca.logit_epsilon must be a number in (0, 0.5). Got: ", cfg$pca$logit_epsilon, call. = FALSE)
+  }
 
+  # --- multiple_testing ---
+  # method: correction applied in stage 07 (case-insensitive):
+  #   "BH"         Benjamini-Hochberg FDR (base R, always available)
+  #   "qvalue"     Storey q-values (requires Bioconductor 'qvalue'; falls back
+  #                to BH with a warning if the package is unavailable)
+  #   "bonferroni" Bonferroni FWER correction (base R p.adjust; most
+  #                conservative option)
+  #   plus the other base-R p.adjust families: "holm", "hochberg", "hommel",
+  #   "BY", "fdr". Validated here so typos fail fast at config-load time
+  #   rather than silently falling back to BH deep inside stage 07.
   cfg$multiple_testing <- modifyList(list(method = "BH"), cfg$multiple_testing %||% list())
+  cfg$multiple_testing$method <- toupper(trimws(as.character(cfg$multiple_testing$method %||% "BH")[1]))
+  allowed_mt_methods <- c("BH", "QVALUE", "BONFERRONI", "HOLM", "HOCHBERG", "HOMMEL", "BY", "FDR")
+  if (!cfg$multiple_testing$method %in% allowed_mt_methods) {
+    stop("Config error: multiple_testing.method must be one of: ",
+         paste(allowed_mt_methods, collapse = ", "),
+         " (case-insensitive). Got: '", cfg$multiple_testing$method, "'.", call. = FALSE)
+  }
 
   # --- compute ---
   cfg$compute <- modifyList(list(threads = 1, seed = 42), cfg$compute %||% list())
@@ -237,6 +308,77 @@ load_pipeline_config <- function(path, base_dir = NULL) {
   cfg$runtime <- modifyList(list(dry_run = FALSE, force_overwrite = FALSE), cfg$runtime %||% list())
 
   cfg
+}
+
+# ------------------------------------------------------------------------------
+# Generic treatment-specific temporal slope contrasts (config-side parsing).
+#
+# A contrast is a named linear combination of treatment-specific temporal
+# slopes, i.e.  contrast = sum_i weight_i * slope_i , specified in the config
+# as a mapping of contrast_name -> {treatment_level: weight, ...}, e.g.:
+#
+#   contrasts:
+#     bacterial_response:
+#       Control: -1
+#       Bacterial: 1
+#
+# gives s_Bacterial - s_Control. This function only parses/normalizes the
+# YAML structure into a plain named list of named numeric weight vectors; it
+# performs no dataset-specific validation (that happens once metadata/model
+# treatment levels are available - see validate_model_contrasts() in
+# lib_models.R). The R modelling code has NO built-in knowledge of any
+# concrete treatment or contrast name - everything comes from this config.
+# ------------------------------------------------------------------------------
+normalize_model_contrasts <- function(x) {
+  if (is.null(x) || length(x) == 0) return(NULL)
+  if (!is.list(x)) {
+    stop("Config error: model.contrasts must be a mapping of contrast_name -> {level: weight, ...}.", call. = FALSE)
+  }
+  nms <- names(x)
+  if (is.null(nms) || any(is.na(nms) | nms == "")) {
+    stop("Config error: every entry under model.contrasts must have a non-empty contrast name.", call. = FALSE)
+  }
+  if (any(duplicated(nms))) {
+    stop("Config error: duplicate contrast name(s) in model.contrasts: ",
+         paste(unique(nms[duplicated(nms)]), collapse = ", "), call. = FALSE)
+  }
+
+  out <- lapply(nms, function(nm) {
+    entry <- x[[nm]]
+    if (is.null(entry) || length(entry) == 0) {
+      stop("Config error: contrast '", nm, "' is empty; provide at least one 'level: weight' pair.", call. = FALSE)
+    }
+    w <- unlist(entry)
+    lvl_names <- names(w)
+    if (is.null(lvl_names) || any(is.na(lvl_names) | lvl_names == "")) {
+      stop("Config error: contrast '", nm, "' must map treatment LEVEL names to numeric weights ",
+           "(e.g. 'Control: -1'); got an unnamed or partially-named list.", call. = FALSE)
+    }
+    if (any(duplicated(lvl_names))) {
+      stop("Config error: contrast '", nm, "' repeats treatment level(s): ",
+           paste(unique(lvl_names[duplicated(lvl_names)]), collapse = ", "), call. = FALSE)
+    }
+    w_num <- suppressWarnings(as.numeric(w))
+    if (any(is.na(w_num))) {
+      stop("Config error: contrast '", nm, "' has non-numeric weight(s) for level(s): ",
+           paste(lvl_names[is.na(w_num)], collapse = ", "), call. = FALSE)
+    }
+    names(w_num) <- lvl_names
+    if (all(w_num == 0)) {
+      stop("Config error: contrast '", nm, "' has all-zero weights; a contrast must reference ",
+           "at least one non-zero treatment-level weight.", call. = FALSE)
+    }
+    w_num
+  })
+  names(out) <- nms
+  out
+}
+
+#' TRUE when generic slope contrasts are configured; FALSE => legacy
+#' focal_term-only behaviour is preserved unchanged.
+has_model_contrasts <- function(cfg) {
+  ct <- cfg$model$contrasts
+  !is.null(ct) && length(ct) > 0
 }
 
 `%||%` <- function(a, b) if (is.null(a)) b else a

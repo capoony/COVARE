@@ -18,6 +18,23 @@
 # output row is produced per window x PC x focal_term combination (see the
 # `focal_term` column).
 #
+# If model.contrasts is configured (generic treatment-specific temporal
+# slope contrasts - see lib_config.R/lib_models.R), the SAME single fitted
+# model per window x PC is ALSO used, via the SAME shared
+# compute_slope_contrasts() implementation used by run_snpwise_models.R, to
+# estimate every treatment-level temporal slope in PC-score space and every
+# configured contrast, written to pc_slopes.tsv and pc_contrasts.tsv. No
+# refitting occurs. As with the focal-term statistics, PC sign is
+# arbitrary: a global sign flip of a PC multiplies every treatment-level
+# slope (and hence every contrast estimate) by -1 but leaves |statistic|
+# and p-value unchanged, so contrast HYPOTHESIS TESTS remain valid and
+# directly comparable to the SNP-wise contrasts of the same name; only the
+# raw sign of the estimate is arbitrary (flagged via sign_note, as for the
+# focal-term table). If model.contrasts is absent/empty, pc_slopes.tsv /
+# pc_contrasts.tsv are still written (with zero rows) and downstream stages
+# transparently skip contrast-based processing - i.e. legacy behaviour is
+# fully preserved.
+#
 # Usage:
 #   Rscript run_pc_models.R --config <config.yaml>
 # ==============================================================================
@@ -56,14 +73,42 @@ scores <- pca_data$scores
 eig <- pca_data$eigenvalues
 wins <- pca_data$windows
 
-cat("=== HaplotypePCA :: Stage 06 - PC-score models ===\n")
+cat("=== COVARE :: Stage 06 - PC-score models ===\n")
 
 focal_terms <- cfg$model$focal_term
 cat(sprintf("Focal term(s): %s\n", paste(focal_terms, collapse = ", ")))
 
+# ------------------------------------------------------------------------------
+# Generic treatment-specific temporal slope contrasts (optional; see
+# lib_config.R/lib_models.R). If model.contrasts is not configured, this
+# block is a no-op and the pipeline behaves exactly as before. Uses the
+# SAME shared implementation/validation as run_snpwise_models.R.
+# ------------------------------------------------------------------------------
+contrasts_cfg <- cfg$model$contrasts
+time_variable <- cfg$model$time_variable
+treatment_variable <- cfg$model$treatment_variable
+if (has_model_contrasts(cfg)) {
+  if (is.null(time_variable) || !nzchar(time_variable) ||
+      is.null(treatment_variable) || !nzchar(treatment_variable)) {
+    stop("Config error: model.contrasts is set but model.time_variable and/or ",
+         "model.treatment_variable is missing; both are required to evaluate slope contrasts.",
+         call. = FALSE)
+  }
+  if (!(treatment_variable %in% names(meta))) {
+    stop("Config error: model.treatment_variable '", treatment_variable,
+         "' is not a column in the metadata.", call. = FALSE)
+  }
+  observed_levels <- unique(as.character(meta[[treatment_variable]]))
+  validate_contrasts_against_levels(contrasts_cfg, observed_levels)
+  cat(sprintf("Generic slope contrasts configured: %s (time_variable = %s, treatment_variable = %s)\n",
+              paste(names(contrasts_cfg), collapse = ", "), time_variable, treatment_variable))
+}
+
 if (nrow(scores) == 0) {
   cat("No PC scores available (no windows produced selected PCs). Writing empty outputs.\n")
   fwrite(data.table(), file.path(out_dir, "pc_model_results.tsv"), sep = "\t")
+  fwrite(data.table(), file.path(out_dir, "pc_slopes.tsv"), sep = "\t")
+  fwrite(data.table(), file.path(out_dir, "pc_contrasts.tsv"), sep = "\t")
   quit(status = 0)
 }
 
@@ -84,6 +129,8 @@ plan(multisession, workers = max(1, as.integer(cfg$compute$threads)))
 fit_window_pc <- function(wid) {
   sub_meta <- scores_meta[window_id == wid]
   rows <- list()
+  slope_rows <- list()
+  contrast_rows <- list()
   for (pcname in pc_cols) {
     if (all(is.na(sub_meta[[pcname]]))) next
     df <- as.data.frame(sub_meta)
@@ -93,13 +140,16 @@ fit_window_pc <- function(wid) {
 
     res <- tryCatch(
       fit_one_model(df, ".y", cfg$model$fixed_formula, cfg$model$random_formula %||% "", "gaussian", focal_terms,
-                    treatment_cols = cfg$samples$treatment_col, replicate_col = cfg$samples$replicate_col),
+                    treatment_cols = cfg$samples$treatment_col, replicate_col = cfg$samples$replicate_col,
+                    time_variable = time_variable, treatment_variable = treatment_variable, contrasts = contrasts_cfg),
       error = function(e) list(
 
         n_obs = nrow(df), converged = FALSE, warning_msg = NA_character_,
         error_msg = conditionMessage(e), model_family = "gaussian",
         failure_code = "unexpected_error",
-        term_stats = empty_focal_term_stats(focal_terms, "unexpected_error")
+        term_stats = empty_focal_term_stats(focal_terms, "unexpected_error"),
+        slopes = empty_slope_stats(),
+        contrasts = empty_contrast_stats(names(contrasts_cfg), "unexpected_error")
       )
     )
 
@@ -130,29 +180,88 @@ fit_window_pc <- function(wid) {
       failure_code = ifelse(!is.na(ts$term_failure_code), ts$term_failure_code, res$failure_code %||% NA_character_),
       sign_note = "PC sign is arbitrary; test statistic is sign-invariant; estimate sign shown for interpretation only."
     )
+
+    sl <- res$slopes %||% empty_slope_stats()
+    if (nrow(sl) > 0) {
+      slope_rows[[length(slope_rows) + 1]] <- data.table(
+        window_id = wid, pc = pcname, level = sl$level,
+        estimate = sl$estimate, std_error = sl$std_error, statistic = sl$statistic,
+        df_denom = sl$df_denom, p_value = sl$p_value, failure_code = sl$failure_code,
+        sign_note = "PC sign is arbitrary; test statistic is sign-invariant; estimate sign shown for interpretation only."
+      )
+    }
+    ct <- res$contrasts %||% empty_contrast_stats()
+    if (nrow(ct) > 0) {
+      contrast_rows[[length(contrast_rows) + 1]] <- data.table(
+        window_id = wid, pc = pcname, contrast = ct$contrast,
+        estimate = ct$estimate, std_error = ct$std_error, statistic = ct$statistic,
+        df_denom = ct$df_denom, p_value = ct$p_value, failure_code = ct$failure_code,
+        sign_note = "PC sign is arbitrary; test statistic is sign-invariant; estimate sign shown for interpretation only."
+      )
+    }
   }
-  if (length(rows) == 0) return(NULL)
-  rbindlist(rows)
+  list(
+    term_stats = if (length(rows) == 0) NULL else rbindlist(rows),
+    slopes = if (length(slope_rows) == 0) NULL else rbindlist(slope_rows),
+    contrasts = if (length(contrast_rows) == 0) NULL else rbindlist(contrast_rows)
+  )
 }
 
 cat(sprintf("Fitting Gaussian models to PC scores across %d windows (parallel, threads = %s) ...\n",
             length(window_ids), cfg$compute$threads))
 results_list <- future_lapply(window_ids, fit_window_pc, future.seed = TRUE)
-results_list <- results_list[!sapply(results_list, is.null)]
-results_dt <- if (length(results_list) > 0) rbindlist(results_list) else data.table()
 
 # Merge in window annotation (CHROM, start, end, midpoint, window_type, etc.)
 win_cols <- c("window_id", "CHROM", "window_type", "requested_size", "requested_step",
               "start", "end", "midpoint", "observed_span_bp", "n_snps",
               "D_eff", "D_norm")
 win_cols <- intersect(win_cols, names(wins))
+
+term_stats_list <- lapply(results_list, `[[`, "term_stats")
+term_stats_list <- term_stats_list[!sapply(term_stats_list, is.null)]
+results_dt <- if (length(term_stats_list) > 0) rbindlist(term_stats_list) else data.table()
 results_full <- merge(results_dt, wins[, ..win_cols], by = "window_id", all.x = TRUE)
 
 fwrite(results_full, file.path(out_dir, "pc_model_results.tsv"), sep = "\t")
 saveRDS(results_full, file.path(out_dir, "pc_model_results.rds"))
 
 cat(sprintf("PC-score model fitting complete: %d window x PC x focal_term combinations tested.\n", nrow(results_full)))
-cat("Stage 06 complete. Output:", out_dir, "\n")
 
-`%||%` <- function(a, b) if (is.null(a)) b else a
+# ------------------------------------------------------------------------------
+# Generic treatment-specific temporal slope contrasts: tidy per-window x PC
+# x treatment-level slope table, and per-window x PC x contrast table (see
+# lib_models.R:compute_slope_contrasts()). Written unconditionally (with
+# zero rows if contrasts are not configured), merged with window annotation
+# exactly like pc_model_results.tsv, so downstream stages can propagate
+# contrast identity/genomic coordinates identically to the focal-term path.
+# ------------------------------------------------------------------------------
+slopes_list <- lapply(results_list, `[[`, "slopes")
+slopes_list <- slopes_list[!sapply(slopes_list, is.null)]
+slopes_dt <- if (length(slopes_list) > 0) rbindlist(slopes_list) else data.table()
+if (nrow(slopes_dt) > 0) {
+  slopes_full <- merge(slopes_dt, wins[, ..win_cols], by = "window_id", all.x = TRUE)
+} else {
+  slopes_full <- data.table()
+}
+fwrite(slopes_full, file.path(out_dir, "pc_slopes.tsv"), sep = "\t")
+saveRDS(slopes_full, file.path(out_dir, "pc_slopes.rds"))
+
+contrasts_list <- lapply(results_list, `[[`, "contrasts")
+contrasts_list <- contrasts_list[!sapply(contrasts_list, is.null)]
+contrasts_dt <- if (length(contrasts_list) > 0) rbindlist(contrasts_list) else data.table()
+if (nrow(contrasts_dt) > 0) {
+  contrasts_full <- merge(contrasts_dt, wins[, ..win_cols], by = "window_id", all.x = TRUE)
+} else {
+  contrasts_full <- data.table()
+}
+fwrite(contrasts_full, file.path(out_dir, "pc_contrasts.tsv"), sep = "\t")
+saveRDS(contrasts_full, file.path(out_dir, "pc_contrasts.rds"))
+
+if (nrow(contrasts_full) > 0) {
+  cat(sprintf("PC-score slope contrasts complete: %d window x PC x contrast combinations tested.\n", nrow(contrasts_full)))
+} else {
+  cat("NOTE: no model.contrasts configured; pc_slopes.tsv / pc_contrasts.tsv written with zero rows.\n")
+}
+
+cat("Stage 06 complete. Output:", out_dir, "\n")
 quit(status = 0)

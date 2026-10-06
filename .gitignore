@@ -1,6 +1,5 @@
 old/
-results/
-doc/
-data/
-config/*
-!config/pipeline_config.yaml
+datapaper/
+!datapaper/README.md
+!datapaper/shell
+logs/

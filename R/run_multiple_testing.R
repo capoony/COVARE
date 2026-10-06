@@ -5,8 +5,9 @@
 # Stage 07: Multiple-testing correction.
 
 #
-# Applies the configured correction method (BH or Storey q-value, with
-# automatic fallback to BH if 'qvalue' is unavailable) separately and
+# Applies the configured correction method (BH, Storey q-value, or Bonferroni,
+# with automatic fallback to BH if 'qvalue' is unavailable; see lib_fdr.R)
+# separately and
 # transparently to:
 #   - SNP-wise test p-values, stratified by focal_term (each configured
 #     focal term is its own independent test family)
@@ -15,6 +16,13 @@
 #     each PC, AND for each focal_term, because overlapping windows,
 #     different PCs, and different focal terms are not independent test
 #     families.
+#   - Generic treatment-specific temporal slope contrasts (if configured -
+#     see lib_config.R/lib_models.R), stratified by contrast NAME for the
+#     SNP-wise contrast table, and by window definition x PC x contrast
+#     name for the PCA-window contrast table - mirroring the focal_term
+#     stratification above exactly, since each named contrast (e.g.
+#     "bacterial_response", "nonadditive_BxV", ...) is its own independent
+#     test family, genome-wide.
 #
 # Usage:
 #   Rscript run_multiple_testing.R --config <config.yaml>
@@ -41,7 +49,7 @@ dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
 method <- cfg$multiple_testing$method
 
-cat("=== HaplotypePCA :: Stage 07 - Multiple-testing correction ===\n")
+cat("=== COVARE :: Stage 07 - Multiple-testing correction ===\n")
 
 cat(sprintf("Method: %s\n", method))
 
@@ -112,6 +120,50 @@ if (file.exists(pc_path)) {
   }
 } else {
   cat("NOTE: PC-model results not found; skipping PC-model correction.\n")
+}
+
+# ------------------------------------------------------------------------------
+# SNP-wise generic slope contrast correction (one test family per contrast)
+# ------------------------------------------------------------------------------
+snp_contrasts_path <- file.path(cfg$paths$output_dir, "02_snp_models", "snpwise_contrasts.tsv")
+if (file.exists(snp_contrasts_path)) {
+  snp_ct <- fread(snp_contrasts_path)
+  if (nrow(snp_ct) > 0) {
+    if ("contrast" %in% names(snp_ct)) {
+      snp_ct[, p_adj := adjust_pvalues(p_value, method), by = contrast]
+    } else {
+      snp_ct[, p_adj := adjust_pvalues(p_value, method)]
+    }
+    fwrite(snp_ct, file.path(out_dir, "snpwise_contrasts_adjusted.tsv"), sep = "\t")
+    cat(sprintf("SNP-wise contrasts: %d tests adjusted (stratified by contrast); %d significant at q/p_adj < 0.05.\n",
+                sum(!is.na(snp_ct$p_adj)), sum(snp_ct$p_adj < 0.05, na.rm = TRUE)))
+  } else {
+    fwrite(snp_ct, file.path(out_dir, "snpwise_contrasts_adjusted.tsv"), sep = "\t")
+    cat("NOTE: no model.contrasts configured; snpwise_contrasts_adjusted.tsv written with zero rows.\n")
+  }
+} else {
+  cat("NOTE: SNP-wise contrasts results not found; skipping SNP-wise contrast correction.\n")
+}
+
+# ------------------------------------------------------------------------------
+# PCA-window generic slope contrast correction, stratified by window
+# definition, PC, AND contrast name
+# ------------------------------------------------------------------------------
+pc_contrasts_path <- file.path(cfg$paths$output_dir, "05_pc_models", "pc_contrasts.tsv")
+if (file.exists(pc_contrasts_path)) {
+  pc_ct <- fread(pc_contrasts_path)
+  if (nrow(pc_ct) > 0) {
+    strat_cols_ct <- intersect(c("window_type", "requested_size", "requested_step", "pc", "contrast"), names(pc_ct))
+    pc_ct[, p_adj := adjust_pvalues(p_value, method), by = strat_cols_ct]
+    fwrite(pc_ct, file.path(out_dir, "pc_contrasts_adjusted.tsv"), sep = "\t")
+    cat(sprintf("PC-model contrasts: %d tests adjusted (stratified by %s); %d significant at q/p_adj < 0.05.\n",
+                sum(!is.na(pc_ct$p_adj)), paste(strat_cols_ct, collapse = ", "), sum(pc_ct$p_adj < 0.05, na.rm = TRUE)))
+  } else {
+    fwrite(pc_ct, file.path(out_dir, "pc_contrasts_adjusted.tsv"), sep = "\t")
+    cat("NOTE: no model.contrasts configured; pc_contrasts_adjusted.tsv written with zero rows.\n")
+  }
+} else {
+  cat("NOTE: PC-model contrasts results not found; skipping PC-model contrast correction.\n")
 }
 
 cat("Stage 07 complete. Output:", out_dir, "\n")

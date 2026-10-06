@@ -46,34 +46,14 @@ logmsg <- function(...) {
   log_lines[[length(log_lines) + 1]] <<- msg
 }
 
-logmsg("=== HaplotypePCA :: Stage 01 - Input validation ===")
+logmsg("=== COVARE :: Stage 01 - Input validation ===")
 logmsg("Config file: %s", opt$config)
 
 # ------------------------------------------------------------------------------
-# 1. Read allele-frequency matrix
-# ------------------------------------------------------------------------------
-logmsg("Reading allele-frequency matrix: %s", cfg$paths$af_matrix)
-af_raw <- read_matrix_file(cfg$paths$af_matrix, cfg$input_format$delimiter, "allele-frequency matrix")
-af_cols <- identify_columns(af_raw)
-logmsg("Identified chromosome column: %s ; position column: %s ; SNP-ID column: %s",
-       af_cols$chrom_col, af_cols$pos_col, ifelse(is.na(af_cols$id_col), "<none>", af_cols$id_col))
-logmsg("Detected %d sample columns in AF matrix.", length(af_cols$sample_cols))
-if (length(af_cols$sample_cols) < 2) {
-  stop("Input error: fewer than 2 sample columns detected in the allele-frequency matrix.", call. = FALSE)
-}
-
-# ------------------------------------------------------------------------------
-# 2. Validate allele-frequency value ranges
-# ------------------------------------------------------------------------------
-af_values <- as.matrix(af_raw[, af_cols$sample_cols, with = FALSE])
-n_out_of_range <- sum(af_values < 0 | af_values > 1, na.rm = TRUE)
-if (n_out_of_range > 0) {
-  stop(sprintf("Input error: %d allele-frequency values fall outside [0, 1].", n_out_of_range), call. = FALSE)
-}
-logmsg("Allele-frequency value range check passed (all values in [0, 1] or NA).")
-
-# ------------------------------------------------------------------------------
-# 3. Read metadata and match/reorder to AF matrix samples
+# 1. Read metadata (read first so its sample IDs can be used below to
+#    positively identify allele-frequency-matrix sample columns, robustly
+#    distinguishing them from optional non-sample annotation columns such
+#    as REF/ALT/SNP-ID - see identify_columns() in lib_io.R)
 # ------------------------------------------------------------------------------
 logmsg("Reading metadata: %s", cfg$paths$metadata)
 meta_raw <- read_metadata_file(cfg$paths$metadata, cfg$input_format$delimiter)
@@ -107,6 +87,51 @@ if (nrow(na_rows) > 0) {
        paste(na_rows[[id_col]], collapse = ", "), call. = FALSE)
 }
 
+
+# ------------------------------------------------------------------------------
+# 2. Read allele-frequency matrix
+#
+# Sample columns are positively identified using the metadata sample IDs
+# just read above (see identify_columns() in lib_io.R): after excluding the
+# recognized chromosome/position/SNP-ID/allele-annotation columns (by name,
+# covering both a single combined "Alleles"/"Ref_Alt" column and separate
+# "REF"/"ALT" columns), any REMAINING non-sample column - i.e. one that
+# does not match a metadata sample ID - is dropped and reported below,
+# rather than being silently misinterpreted as a per-sample allele
+# frequency. This makes the pipeline robust to AF matrices carrying extra
+# annotation columns (REF/ALT or otherwise) beyond CHROM/POS.
+# ------------------------------------------------------------------------------
+logmsg("Reading allele-frequency matrix: %s", cfg$paths$af_matrix)
+af_raw <- read_matrix_file(cfg$paths$af_matrix, cfg$input_format$delimiter, "allele-frequency matrix")
+af_cols <- identify_columns(af_raw, meta_sample_ids = meta_raw[[cfg$samples$id_col]])
+logmsg("Identified chromosome column: %s ; position column: %s ; SNP-ID column: %s",
+       af_cols$chrom_col, af_cols$pos_col, ifelse(is.na(af_cols$id_col), "<none>", af_cols$id_col))
+if (!is.na(af_cols$allele_col)) {
+  logmsg("Identified combined allele-annotation column: %s (excluded from sample columns).", af_cols$allele_col)
+}
+if (!is.na(af_cols$ref_col) || !is.na(af_cols$alt_col)) {
+  logmsg("Identified separate Ref/Alt allele column(s): REF=%s ; ALT=%s (excluded from sample columns).",
+         ifelse(is.na(af_cols$ref_col), "<none>", af_cols$ref_col),
+         ifelse(is.na(af_cols$alt_col), "<none>", af_cols$alt_col))
+}
+if (length(af_cols$dropped_extra_cols) > 0) {
+  logmsg("WARNING: %d AF-matrix column(s) are neither a recognized annotation column nor a metadata sample ID and were dropped: %s",
+         length(af_cols$dropped_extra_cols), paste(af_cols$dropped_extra_cols, collapse = ", "))
+}
+logmsg("Detected %d sample columns in AF matrix.", length(af_cols$sample_cols))
+if (length(af_cols$sample_cols) < 2) {
+  stop("Input error: fewer than 2 sample columns detected in the allele-frequency matrix.", call. = FALSE)
+}
+
+# ------------------------------------------------------------------------------
+# 3. Validate allele-frequency value ranges
+# ------------------------------------------------------------------------------
+af_values <- as.matrix(af_raw[, af_cols$sample_cols, with = FALSE])
+n_out_of_range <- sum(af_values < 0 | af_values > 1, na.rm = TRUE)
+if (n_out_of_range > 0) {
+  stop(sprintf("Input error: %d allele-frequency values fall outside [0, 1].", n_out_of_range), call. = FALSE)
+}
+logmsg("Allele-frequency value range check passed (all values in [0, 1] or NA).")
 
 # ------------------------------------------------------------------------------
 # 4. Apply sample exclusions
@@ -225,8 +250,11 @@ af_work <- copy(af_raw)
 setnames(af_work, af_cols$chrom_col, "CHROM_", skip_absent = TRUE)
 setnames(af_work, af_cols$pos_col, "POS_", skip_absent = TRUE)
 
-# Keep only retained samples + coordinate columns (+ id/allele if present)
-keep_extra <- c(af_cols$id_col, af_cols$allele_col)
+# Keep only retained samples + coordinate columns (+ id/allele annotation
+# column(s) if present - combined "Alleles"/"Ref_Alt" and/or separate
+# REF/ALT - purely for passthrough/reference; not used as sample data by
+# any downstream stage).
+keep_extra <- c(af_cols$id_col, af_cols$allele_col, af_cols$ref_col, af_cols$alt_col)
 keep_extra <- keep_extra[!is.na(keep_extra)]
 af_work <- af_work[, c("CHROM_", "POS_", keep_extra, retained_samples), with = FALSE]
 

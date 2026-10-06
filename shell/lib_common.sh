@@ -2,7 +2,7 @@
 # ==============================================================================
 # lib_common.sh
 #
-# Shared Bash helper functions for the HaplotypePCA pipeline: logging,
+# Shared Bash helper functions for the COVARE pipeline: logging,
 # dependency checks, config-value extraction (via R/yaml), stage completion
 # markers for restartability, and dry-run support.
 #
@@ -11,10 +11,10 @@
 # ==============================================================================
 
 # Guard against re-sourcing.
-if [[ -n "${HAPLOTYPEPCA_LIB_COMMON_LOADED:-}" ]]; then
+if [[ -n "${COVARE_LIB_COMMON_LOADED:-}" ]]; then
   return 0 2>/dev/null || exit 0
 fi
-HAPLOTYPEPCA_LIB_COMMON_LOADED=1
+COVARE_LIB_COMMON_LOADED=1
 
 # ------------------------------------------------------------------------------
 # Colors (disabled automatically when not attached to a terminal)

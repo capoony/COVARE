@@ -1,5 +1,5 @@
 ---
-title: "HaplotypePCA Pipeline Summary Report"
+title: "COVARE Pipeline Summary Report"
 date: "`r format(Sys.time(), '%Y-%m-%d %H:%M:%S')`"
 output:
   html_document:
@@ -27,13 +27,13 @@ if (!grepl("^/", out_dir)) out_dir <- normalizePath(file.path(dirname(normalizeP
 
 # 1. Overview
 
-This report summarizes a run of the **HaplotypePCA** pipeline, which implements
-the population-genetic and statistical framework described in
-`doc/FullDokumentation.tex`: evolutionary processes generate haplotype-frequency
-changes, which generate covariance among linked SNPs, which produce low-
-dimensional allele-frequency structure, which PCA estimates as latent
-evolutionary trajectories, which are then subjected to formal statistical
-inference.
+This report summarizes a run of the **COVARE** (COVariance of Allelic
+REsponses) pipeline: local PCA summarizes coordinated allele-frequency
+variation within genomic windows, and the resulting PC scores (regional
+allele-frequency trajectories) are tested against the experimental design.
+PCA is unsupervised dimensionality reduction, not evidence for selection;
+statistical inference happens only in the model-fitting step. PC scores
+are not haplotype-frequency estimates and do not reconstruct haplotypes.
 
 * Config file: `r cfg_path`
 * Output directory: `r out_dir`
@@ -179,14 +179,91 @@ if (file.exists(cand_path)) {
 }
 ```
 
-# 11. Figures
+# 11. Generic Treatment-Specific Temporal Slope Contrasts
 
-Figures are available in `08_figures/` alongside this report, including
-Manhattan plots, genomic tracks of effective dimensionality and variance
-explained, scree plots, PC-score trajectories, allele-frequency heatmaps,
-window-size comparisons, and SNP-wise/PCA overlap summaries.
+```{r contrasts-config}
+contrasts_cfg <- cfg$model$contrasts
+if (!is.null(contrasts_cfg) && length(contrasts_cfg) > 0) {
+  cat(sprintf("Time variable: %s\n", cfg$model$time_variable %||% "<none>"))
+  cat(sprintf("Treatment variable: %s\n", cfg$model$treatment_variable %||% "<none>"))
+  cat(sprintf("Reference level: %s\n", cfg$model$reference_level %||% "<none>"))
+  cat("Configured contrasts (treatment level -> weight):\n")
+  for (nm in names(contrasts_cfg)) {
+    w <- contrasts_cfg[[nm]]
+    cat(sprintf("  %s: %s\n", nm, paste(sprintf("%s=%+g", names(w), unlist(w)), collapse = ", ")))
+  }
+} else {
+  cat("No generic slope contrasts configured (model.contrasts is empty); this section is inactive.\n")
+}
+```
+
+## 11.1 SNP-wise contrast results
+
+```{r snpwise-contrasts}
+snp_ct_adj <- file.path(out_dir, "06_multiple_testing", "snpwise_contrasts_adjusted.tsv")
+if (file.exists(snp_ct_adj)) {
+  dt <- fread(snp_ct_adj)
+  if (nrow(dt) > 0) {
+    for (ctn in unique(dt$contrast)) {
+      sub <- dt[contrast == ctn]
+      n_sig <- sum(sub$p_adj < 0.05, na.rm = TRUE)
+      cat(sprintf("Contrast '%s': %d / %d SNPs significant (adjusted p < 0.05)\n", ctn, n_sig, nrow(sub)))
+    }
+  } else {
+    cat("No SNP-wise contrast results available (model.contrasts not configured).\n")
+  }
+}
+```
+
+## 11.2 PCA-window contrast results
+
+```{r pc-contrasts}
+pc_ct_adj <- file.path(out_dir, "06_multiple_testing", "pc_contrasts_adjusted.tsv")
+if (file.exists(pc_ct_adj)) {
+  dt <- fread(pc_ct_adj)
+  if (nrow(dt) > 0) {
+    for (ctn in unique(dt$contrast)) {
+      sub <- dt[contrast == ctn]
+      n_sig <- sum(sub$p_adj < 0.05, na.rm = TRUE)
+      cat(sprintf("Contrast '%s': %d / %d window x PC combinations significant (adjusted p < 0.05)\n", ctn, n_sig, nrow(sub)))
+    }
+  } else {
+    cat("No PCA-window contrast results available (model.contrasts not configured).\n")
+  }
+}
+```
+
+## 11.3 Candidate regions by contrast
+
+```{r candidate-regions-by-contrast}
+cand_ct_path <- file.path(out_dir, "07_candidate_regions", "candidate_regions_by_contrast.tsv")
+if (file.exists(cand_ct_path)) {
+  dt <- fread(cand_ct_path)
+  if (nrow(dt) > 0) {
+    knitr::kable(dt)
+  } else {
+    cat("No candidate regions identified by contrast at the configured significance threshold.\n")
+  }
+}
+```
+
+# 12. Figures
+
+Figures are available in the numbered sub-directories of `08_figures/`
+alongside this report (`01_snpwise_manhattan/`,
+`03_pca_manhattan/<window_definition>/`, `05_genome_tracks/<window_definition>/`,
+`08_pc_trajectories/<window_definition>/`, `12_candidate_regions/`, ...; see
+README section 7.1 for the full layout), including Manhattan plots, genomic
+tracks of effective dimensionality and variance explained, scree plots,
+PC-score trajectories, allele-frequency heatmaps, window-size comparisons,
+and SNP-wise/PCA overlap summaries. When generic treatment-specific temporal
+slope contrasts are configured (see section 11 above), matching per-contrast
+Manhattan plots and PC-score/allele-frequency trajectory plots are also
+produced, using the `_contrast_<name>` filename suffix. All per-PC figures
+are limited to the first `pca.pc_selection.n_pcs` PC axes (plotting only;
+see README section 7.1).
 
 ---
 
-*Report generated automatically by HaplotypePCA `shell/10_report.sh`.*
+*Report generated automatically by COVARE `shell/10_report.sh`.*
 
