@@ -192,7 +192,7 @@ load_pipeline_config <- function(path, base_dir = NULL) {
   # and report results for every listed term from the SAME fitted model.
   cfg$model$focal_term <- as.character(unlist(cfg$model$focal_term))
 
-  # model.family: gaussian | binomial | quasibinomial | betabinomial.
+  # model.family: gaussian | binomial | betabinomial.
   # betabinomial is an overdispersed binomial count model fit via
   # glmmTMB::glmmTMB(family = betabinomial()) (see lib_models.R) and is the
   # recommended family for Pool-seq allele counts with known sequencing
@@ -203,7 +203,7 @@ load_pipeline_config <- function(path, base_dir = NULL) {
   # the single canonical name "betabinomial".
   fam <- tolower(as.character(cfg$model$family %||% "binomial"))
   if (fam %in% c("beta_binomial", "beta-binomial")) fam <- "betabinomial"
-  allowed_families <- c("gaussian", "binomial", "quasibinomial", "betabinomial")
+  allowed_families <- c("gaussian", "binomial", "betabinomial")
   if (!fam %in% allowed_families) {
     stop("Config error: model.family must be one of: ", paste(allowed_families, collapse = ", "),
          ". Got: '", cfg$model$family, "'.", call. = FALSE)

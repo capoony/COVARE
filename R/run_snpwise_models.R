@@ -4,11 +4,18 @@
 #
 # Stage 03: SNP-wise GLM/GLMM analysis.
 #
-# Fits the configured model (gaussian / binomial / quasibinomial /
-# betabinomial, with optional random effects) to every retained SNP,
-# extracting the focal-term test statistic, p-value, effect size, and
-# convergence/failure status. Failed models are retained with an informative
-# failure code rather than being dropped. Supports parallel execution.
+# Fits the configured model (gaussian / binomial / betabinomial, with
+# optional random effects) to every retained SNP, extracting the focal-term
+# test statistic, p-value, effect size, and convergence/failure status.
+# Failed models are retained with an informative failure code rather than
+# being dropped. Supports parallel execution.
+#
+# If NO weight/depth matrix is in use (none supplied, or
+# model.use_weights_as_denominator is false), the configured family is
+# overridden: every SNP is fit with a GAUSSIAN error structure on the
+# arcsine square-root transformed allele frequency, asin(sqrt(p)), to
+# account for the skewed (mean-dependent) variances of allele frequencies at
+# low and high frequencies. Effect sizes are then on the asin(sqrt(p)) scale.
 #
 # model.focal_term may list MULTIPLE terms (e.g. Generation, Treatment,
 # Generation:Treatment); a single model is fit per SNP, and one output row
@@ -81,11 +88,24 @@ if (length(missing_terms) > 0) {
 family <- cfg$model$family
 use_weights <- isTRUE(cfg$model$use_weights_as_denominator) && isTRUE(d$has_weights)
 
-if (family %in% c("binomial", "betabinomial") && !use_weights) {
-  cat("NOTE: no weight/depth matrix in use; binomial-family SNP-wise models will use the\n",
-      "      continuous allele frequency directly as a quasi-proportion response.\n",
-      "      This is a conservative fallback; for statistically rigorous binomial\n",
-      "      inference, supply a weight/depth matrix and set use_weights_as_denominator: true.\n")
+# Without a weight/depth matrix there are no read counts to build a
+# cbind(successes, failures) response from, so the model is fit with a
+# gaussian error structure on arcsine square-root transformed allele
+# frequencies, asin(sqrt(p)), which stabilizes the variance of proportions
+# (variance is skewed at low and high frequencies). This overrides the
+# configured family for stage 03.
+use_asin_sqrt <- !use_weights
+if (use_asin_sqrt) {
+  if (!identical(family, "gaussian")) {
+    cat(sprintf("NOTE: no weight/depth matrix in use; overriding model.family '%s' with 'gaussian'.\n", family))
+  }
+  cat("NOTE: no weight/depth matrix in use; SNP-wise models are fit with a gaussian error\n",
+      "      structure on arcsine square-root transformed allele frequencies,\n",
+      "      asin(sqrt(p)), to account for the skewed variances at low and high\n",
+      "      frequencies. Effect sizes are on the asin(sqrt(p)) scale. To use count-based\n",
+      "      (binomial/betabinomial) inference instead, supply a weight/depth matrix and\n",
+      "      set use_weights_as_denominator: true.\n")
+  family <- "gaussian"
 }
 
 # ------------------------------------------------------------------------------
@@ -140,6 +160,11 @@ fit_snp <- function(i) {
     df$.succ <- succ
     df$.fail <- fail
     response_expr <- "cbind(.succ, .fail)"
+  } else if (use_asin_sqrt) {
+    # Arcsine square-root transform; clamp to [0, 1] to guard against
+    # floating-point excursions that would otherwise yield NaN.
+    df$.y <- asin(sqrt(pmin(1, pmax(0, p[ok]))))
+    response_expr <- ".y"
   } else {
     df$.y <- p[ok]
     response_expr <- ".y"
@@ -236,9 +261,10 @@ if (nrow(contrasts_dt) > 0) {
 }
 
 summary_dt <- data.table(
-  metric = c("n_snp_tested", "n_converged", "n_failed", "family", "fixed_formula", "random_formula", "focal_terms",
+  metric = c("n_snp_tested", "n_converged", "n_failed", "family", "response_transform", "fixed_formula", "random_formula", "focal_terms",
              "time_variable", "treatment_variable", "contrasts"),
-  value = c(n_snp, n_converged, n_failed, family, cfg$model$fixed_formula, cfg$model$random_formula %||% "",
+  value = c(n_snp, n_converged, n_failed, family, if (use_asin_sqrt) "asin_sqrt" else "none",
+            cfg$model$fixed_formula, cfg$model$random_formula %||% "",
             paste(focal_terms, collapse = ";"), time_variable %||% "", treatment_variable %||% "",
             paste(names(contrasts_cfg), collapse = ";"))
 )

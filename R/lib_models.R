@@ -16,13 +16,6 @@
 #                                                 GLMMs; a likelihood-ratio
 #                                                 test is used instead - see
 #                                                 lrt_term_p_value())
-#   - quasibinomial                           -> stats::glm (quasibinomial has
-#                                                 no mixed-model equivalent in
-#                                                 lme4; if random effects are
-#                                                 requested we warn and fit
-#                                                 glm(quasibinomial) ignoring
-#                                                 random effects, with a clear
-#                                                 warning recorded in output)
 #   - betabinomial                            -> glmmTMB::glmmTMB(family =
 #                                                 betabinomial()), with OR
 #                                                 without random effects;
@@ -43,6 +36,13 @@
 # binomial/betabinomial models use the proper count formulation
 # cbind(successes, failures) ~ ... rather than treating the allele frequency
 # as a directly-observed continuous proportion.
+#
+# When NO weight/depth matrix is available (or it is not used as the
+# denominator), stage 03 (run_snpwise_models.R) does NOT fit binomial-type
+# models to continuous frequencies. Instead it fits a GAUSSIAN model to the
+# arcsine square-root transformed allele frequency, asin(sqrt(p)), which
+# stabilizes the variance of proportions (variance is otherwise strongly
+# skewed at low and high frequencies). See run_snpwise_models.R.
 #
 # ------------------------------------------------------------------------------
 # SMALL-SAMPLE INFERENCE FOR GAUSSIAN MIXED MODELS (Satterthwaite):
@@ -821,7 +821,7 @@ compute_slope_contrasts <- function(fit, time_variable, treatment_variable, cont
 #'   "cbind(successes, failures)" for count-based binomial/betabinomial models.
 #' @param fixed_formula character
 #' @param random_formula character or ""
-#' @param family one of "gaussian","binomial","quasibinomial","betabinomial"
+#' @param family one of "gaussian","binomial","betabinomial"
 #' @param focal_term character vector; one or more term names to extract from
 #'   the fitted model (a single model is fit; every listed term's estimate/
 #'   p-value is extracted from that same fit).
@@ -925,11 +925,6 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
       if (has_random) lmerTest::lmer(form, data = df) else stats::lm(form_fixed_only, data = df)
     } else if (family == "binomial") {
       if (has_random) lme4::glmer(form, data = df, family = binomial()) else stats::glm(form_fixed_only, data = df, family = binomial())
-    } else if (family == "quasibinomial") {
-      if (has_random) {
-        warn_msg <<- "quasibinomial with random effects is not supported by lme4; fitting fixed-effects-only quasibinomial GLM."
-      }
-      stats::glm(form_fixed_only, data = df, family = quasibinomial())
     } else if (family == "betabinomial") {
       # Beta-binomial (overdispersed binomial) count model. glmmTMB handles
       # the random-effects structure itself (or none, if random_formula is
@@ -941,7 +936,7 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
       }
       glmmTMB::glmmTMB(form, data = df, family = glmmTMB::betabinomial())
     } else {
-      stop(sprintf("Unknown model family: %s (supported: gaussian, binomial, quasibinomial, betabinomial).", family))
+      stop(sprintf("Unknown model family: %s (supported: gaussian, binomial, betabinomial).", family))
     }
   }
 

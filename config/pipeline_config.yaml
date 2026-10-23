@@ -116,11 +116,14 @@ model:
   # Must match a term produced by the fixed_formula (e.g., an interaction).)
   focal_term: "Generation:Treatment"
 
-  # Family for the SNP-wise model: gaussian | binomial | quasibinomial | betabinomial
+  # Family for the SNP-wise model: gaussian | binomial | betabinomial
   # betabinomial is fit with glmmTMB::glmmTMB(family = betabinomial()) (stage 00
   # checks/installs glmmTMB) and, combined with use_weights_as_denominator: true
   # and a weight/depth matrix, models cbind(successes, failures) counts while the
   # beta-binomial dispersion parameter absorbs extra-binomial variance.
+  # NOTE: if no weight/depth matrix is supplied (or use_weights_as_denominator is
+  # false), this setting is overridden for the SNP-wise stage: a gaussian model on
+  # arcsine square-root transformed allele frequencies, asin(sqrt(p)), is fit.
   family: "binomial"
 
   # If TRUE and a weight_matrix is supplied, the weight/depth matrix is used as

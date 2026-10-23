@@ -46,7 +46,7 @@ Conceptually the workflow (Fig. 1 of the paper) is:
 | 00 | Dependency check | `shell/00_check_dependencies.sh` | `logs/` | Verifies/installs R packages |
 | 01 | Input validation | `shell/01_validate_input.sh` | `00_validation/` | Delimiter/compression detection, coordinate & sample matching, missingness |
 | 02 | SNP filtering | `shell/02_filter_snps.sh` | `01_filtered_data/` | Missingness, MAF, variance, weight, region filters |
-| 03 | SNP-wise models | `shell/03_snpwise_models.sh` | `02_snp_models/` | GLM/GLMM per SNP (gaussian/binomial/quasibinomial/betabinomial) |
+| 03 | SNP-wise models | `shell/03_snpwise_models.sh` | `02_snp_models/` | GLM/GLMM per SNP (gaussian/binomial/betabinomial; gaussian on arcsine square-root AF if no depth matrix) |
 | 04 | Window definition | `shell/04_define_windows.sh` | `03_windows/` | Physical (bp) and SNP-count windows, overlapping via step size |
 | 05 | PCA per window | `shell/05_pca_windows.sh` | `04_pca/` | Centered (unscaled) SVD per window, eigenvalues, D_eff |
 | 06 | PC-score models | `shell/06_pc_models.sh` | `05_pc_models/` | Same experimental design fitted to PC scores (Gaussian mixed models) |
@@ -274,7 +274,10 @@ that same position in the weight matrix).
 When supplied and `model.use_weights_as_denominator: true`,
 binomial/beta-binomial SNP-wise models use the statistically valid count
 formulation `cbind(successes, failures) ~ ...` instead of treating the
-allele frequency as a continuous [0, 1] proportion.
+allele frequency as a continuous [0, 1] proportion. If no weight/depth
+matrix is supplied, SNP-wise models are instead fit with a gaussian error
+structure on arcsine square-root transformed allele frequencies
+(`asin(sqrt(p))`), regardless of `model.family`.
 
 
 ---
@@ -365,15 +368,23 @@ for interpretation:
   D_eff correlates positively with recombination rate and drops near some
   inversion breakpoints, supporting a linkage interpretation — but
   recombination is only one of several processes shaping local covariance.
-* **Binomial SNP-wise models**: when a weight/depth matrix is supplied, the
-  proper count formulation `cbind(successes, failures)` is used; otherwise
-  the pipeline falls back to treating the frequency as a continuous
-  quasi-proportion response, with an explicit warning.
+* **Binomial SNP-wise models**: when a weight/depth matrix is supplied (and
+  `model.use_weights_as_denominator: true`), the proper count formulation
+  `cbind(successes, failures)` is used for `binomial`/`betabinomial`.
+* **SNP-wise models without a weight/depth matrix**: if no weight/depth
+  matrix is provided (or it is not used as the denominator), the configured
+  `model.family` is overridden and every SNP is fit with a **gaussian error
+  structure on arcsine square-root transformed allele frequencies**,
+  `asin(sqrt(p))`. This variance-stabilizing transform accounts for the
+  skewed variances of allele frequencies at low and high frequencies.
+  Estimates/effect sizes in `snpwise_results.tsv` are therefore on the
+  `asin(sqrt(p))` scale; the `model_family` column and `snpwise_summary.tsv`
+  (`family`, `response_transform = asin_sqrt`) record what was actually fit.
+  Random effects, if configured, are handled by `lmerTest::lmer`.
 * **Model family dispatch**: gaussian random-effects models use
   `lmerTest::lmer` (see "Small-sample inference" below); binomial with
-  random effects uses `lme4::glmer`; quasibinomial always uses
-  fixed-effects-only `stats::glm` (no mixed-model equivalent exists in
-  `lme4`); beta-binomial uses `glmmTMB::glmmTMB`.
+  random effects uses `lme4::glmer`; beta-binomial uses
+  `glmmTMB::glmmTMB`.
 * **Small-sample inference (Satterthwaite / LRT), and why**: Evolve-and-
   Resequence designs commonly have very few residual/random-effect degrees
   of freedom (e.g. n=6: 3 replicates x 2 generations). A plain
