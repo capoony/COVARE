@@ -109,6 +109,7 @@ if (nrow(scores) == 0) {
   fwrite(data.table(), file.path(out_dir, "pc_model_results.tsv"), sep = "\t")
   fwrite(data.table(), file.path(out_dir, "pc_slopes.tsv"), sep = "\t")
   fwrite(data.table(), file.path(out_dir, "pc_contrasts.tsv"), sep = "\t")
+  fwrite(data.table(), file.path(out_dir, "pc_omnibus.tsv"), sep = "\t")
   quit(status = 0)
 }
 
@@ -131,6 +132,7 @@ fit_window_pc <- function(wid) {
   rows <- list()
   slope_rows <- list()
   contrast_rows <- list()
+  omnibus_rows <- list()
   for (pcname in pc_cols) {
     if (all(is.na(sub_meta[[pcname]]))) next
     df <- as.data.frame(sub_meta)
@@ -174,6 +176,7 @@ fit_window_pc <- function(wid) {
       focal_term = ts$focal_term,
       estimate = ts$estimate, std_error = ts$std_error,
       statistic = ts$statistic, df_denom = ts$df_denom, p_value = ts$p_value,
+      p_value_method = ts$p_value_method,
       raw_estimate = ts$raw_estimate, raw_std_error = ts$raw_std_error,
       raw_statistic = ts$raw_statistic, raw_p_value = ts$raw_p_value,
       ci_lower = ci_lo, ci_upper = ci_hi,
@@ -190,6 +193,10 @@ fit_window_pc <- function(wid) {
         sign_note = "PC sign is arbitrary; test statistic is sign-invariant; estimate sign shown for interpretation only."
       )
     }
+    om <- res$omnibus
+    if (!is.null(om) && nrow(om) > 0) {
+      omnibus_rows[[length(omnibus_rows) + 1]] <- data.table(window_id = wid, pc = pcname, om)
+    }
     ct <- res$contrasts %||% empty_contrast_stats()
     if (nrow(ct) > 0) {
       contrast_rows[[length(contrast_rows) + 1]] <- data.table(
@@ -203,7 +210,8 @@ fit_window_pc <- function(wid) {
   list(
     term_stats = if (length(rows) == 0) NULL else rbindlist(rows),
     slopes = if (length(slope_rows) == 0) NULL else rbindlist(slope_rows),
-    contrasts = if (length(contrast_rows) == 0) NULL else rbindlist(contrast_rows)
+    contrasts = if (length(contrast_rows) == 0) NULL else rbindlist(contrast_rows),
+    omnibus = if (length(omnibus_rows) == 0) NULL else rbindlist(omnibus_rows, fill = TRUE)
   )
 }
 
@@ -256,6 +264,12 @@ if (nrow(contrasts_dt) > 0) {
 }
 fwrite(contrasts_full, file.path(out_dir, "pc_contrasts.tsv"), sep = "\t")
 saveRDS(contrasts_full, file.path(out_dir, "pc_contrasts.rds"))
+
+omnibus_list <- lapply(results_list, `[[`, "omnibus")
+omnibus_list <- omnibus_list[!sapply(omnibus_list, is.null)]
+omnibus_dt <- if (length(omnibus_list) > 0) rbindlist(omnibus_list, fill = TRUE) else data.table()
+omnibus_full <- if (nrow(omnibus_dt) > 0) merge(omnibus_dt, wins[, ..win_cols], by = "window_id", all.x = TRUE) else data.table(window_id = character(), pc = character(), focal_term = character(), formula_term = character(), test = character(), statistic = numeric(), df_num = numeric(), df_denom = numeric(), p_value = numeric(), failure_code = character())
+fwrite(omnibus_full, file.path(out_dir, "pc_omnibus.tsv"), sep = "\t")
 
 if (nrow(contrasts_full) > 0) {
   cat(sprintf("PC-score slope contrasts complete: %d window x PC x contrast combinations tested.\n", nrow(contrasts_full)))

@@ -426,6 +426,48 @@ for interpretation:
     **non-convergence** (`converged = FALSE`, i.e. the optimizer itself
     failed) still results in the estimate/std_error/statistic/p_value
     being set to `NA`, since such a fit is not interpretable at all.
+* **Three kinds of p-values — never mix them.** Each is its own test family
+  in stage 07:
+  1. *Coefficient-level* (`snpwise_results.tsv`, `pc_model_results.tsv`;
+     `focal_term`): a single-df test of ONE coefficient. For a factor with
+     more than two levels, a bare term such as `Generation:Treatment` is
+     resolved to the **first** matching coefficient (a contrast against the
+     reference level), *not* to the whole term. The column `matched_coef_name`
+     in the term table is the coefficient actually tested, and the column
+     `p_value_method` records the reference distribution
+     (`satterthwaite_t`, `wald_t`, `wald_z`, `lrt_chisq`, or
+     `wald_z_lrt_failed` if a requested LRT could not be computed and the Wald
+     z p-value was reported instead — also noted in `warning_msg`).
+  2. *Omnibus* (`snpwise_omnibus.tsv`, `pc_omnibus.tsv`; stage 07 writes
+     `*_omnibus_adjusted.tsv`): a joint multi-df test of the **whole** focal
+     term, written only for terms spanning more than one coefficient
+     (e.g. `Generation:Treatment` with ≥3 treatment levels). Test by model:
+     Gaussian mixed model — Type III F-test with Satterthwaite denominator df
+     (`lmerTest::anova`); `lm` — Type III F; `glm` — Type III likelihood-ratio
+     χ²; `glmer` — likelihood-ratio χ² (term dropped, refit); `glmmTMB`
+     (beta-binomial) — Type III Wald χ² (`car::Anova`). Columns: `test`,
+     `statistic`, `df_num`, `df_denom`, `p_value`. For terms marginal to a
+     higher-order interaction (e.g. `Generation` in `Generation * Treatment`)
+     Type III tests depend on the factor coding; the omnibus test is
+     unambiguous for the highest-order term.
+  3. *Contrast-specific* (`*_slopes.tsv`, `*_contrasts.tsv`): treatment-specific
+     slopes and arbitrary linear combinations of them, computed from the
+     full coefficient covariance matrix. Reference distribution: Gaussian
+     mixed models — t with the exact Satterthwaite df of that linear
+     combination (`lmerTest::contest1D`); `lm` — t with residual df;
+     `glm`/`glmer`/`glmmTMB` — asymptotic normal (Wald z).
+* **Overdispersion.** For binomial fits the Pearson χ²/residual-df ratio is
+  written to the `dispersion_ratio` column of `snpwise_results.tsv`
+  (informational; no p-value is altered). Values well above 1 indicate
+  extra-binomial variance, for which `model.family: betabinomial` is the
+  appropriate family. With only a handful of biological replicates, all
+  Wald/LRT p-values of GLMMs are asymptotic and should be interpreted
+  cautiously.
+* **Replicate identifiers.** `(1 | Replicate)` treats samples with the same
+  replicate label as one random-effect level, across all treatment levels. If
+  replicate labels are re-used between treatment arms but the populations are
+  independent, use unique IDs or `(1 | Treatment:Replicate)`; stage 01 prints
+  a WARNING when it detects shared labels with a bare `(1 | Replicate)`.
 * **PC sign is arbitrary**: hypothesis tests use the (sign-invariant) t/z
   statistic; the coefficient sign is retained for interpretation only and
   flagged accordingly in output tables.
@@ -485,6 +527,7 @@ for interpretation:
 | `04_pca/eigenvalues_long.tsv` | One row per window x PC: eigenvalue, variance proportion, cumulative variance |
 | `04_pca/pc_scores_long.tsv` | One row per window x sample: PC scores |
 | `05_pc_models/pc_model_results.tsv` | One row per window x PC: model results (see above) |
+| `02_snp_models/snpwise_omnibus.tsv`, `05_pc_models/pc_omnibus.tsv` | Omnibus (multi-df) tests of whole focal terms; header-only if no focal term spans >1 coefficient |
 | `06_multiple_testing/*_adjusted.tsv` | Same tables with an added `p_adj` column |
 | `07_candidate_regions/candidate_regions.tsv` | Merged significant regions with SNP-overlap and dimensionality classification |
 | `08_figures/<subdir>/*` | All figures in the configured formats (PDF/PNG), grouped into the numbered sub-directories listed in section 7.1 |

@@ -169,6 +169,33 @@ logmsg("Retained %d samples after matching AF matrix <-> metadata and applying e
 meta_ordered <- meta_raw[match(retained_samples, meta_raw[[id_col]]), ]
 stopifnot(identical(meta_ordered[[id_col]], retained_samples))
 
+# Replicate-identifier check. If replicate labels are re-used across
+# treatment levels (e.g. 1..N in every arm) and the random formula contains a
+# bare (1 | replicate), samples from different arms sharing a label are
+# treated as the SAME random-effect level. That is correct only when the label
+# denotes a genuinely shared unit (paired/split design); for independent
+# populations per arm the grouping should be unique per population, e.g.
+# (1 | Treatment:Replicate). We only WARN - the model is never altered here.
+local({
+  rep_col <- cfg$samples$replicate_col
+  rf <- cfg$model$random_formula %||% ""
+  if (nzchar(trimws(rf)) && rep_col %in% names(meta_ordered)) {
+    for (tc in treatment_cols) {
+      n_arms <- tapply(as.character(meta_ordered[[tc]]), as.character(meta_ordered[[rep_col]]),
+                       function(x) length(unique(x)))
+      shared <- names(n_arms)[n_arms > 1]
+      bare <- grepl(paste0("\\(\\s*1\\s*\\|\\s*", rep_col, "\\s*\\)"), rf)
+      if (length(shared) > 0 && bare) {
+        logmsg(paste0("WARNING: replicate label(s) [%s] occur in more than one level of '%s' and the random ",
+                      "formula uses a bare (1 | %s). Those samples share ONE random effect. This is only valid if ",
+                      "the label denotes a shared/paired unit; if populations are independent per '%s' level, use ",
+                      "(1 | %s:%s) (or unique replicate IDs) so the random effect reflects independent populations."),
+               paste(utils::head(shared, 10), collapse = ","), tc, rep_col, tc, tc, rep_col)
+      }
+    }
+  }
+})
+
 # ------------------------------------------------------------------------------
 # 5. Optional weight matrix: identical sample subset + coordinate matching
 #

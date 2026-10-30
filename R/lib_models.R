@@ -112,6 +112,15 @@
 # failure_code = "non_pd_hessian" (see the glmmTMB branch in
 # fit_one_model()).
 #
+# P-VALUE TYPES (see README): (1) coefficient-level focal_term tests - ONE
+# coefficient (first match for multi-level factors; `p_value_method` records
+# the reference distribution, incl. "wald_z_lrt_failed" when a requested LRT
+# failed); (2) omnibus multi-df tests of whole terms, compute_omnibus_tests();
+# (3) slope/contrast tests, test_linear_contrast(): exact Satterthwaite df via
+# lmerTest::contest1D() for Gaussian mixed models, t(df.residual) for lm,
+# asymptotic z for glm/glmer/glmmTMB. These are separate output tables and
+# separate multiple-testing families.
+#
 # MULTIPLE FOCAL TERMS: `focal_term` (config: model.focal_term) may be a
 # single term name or a vector/list of term names, e.g.:
 #   focal_term: "Generation:Treatment"
@@ -281,7 +290,7 @@ extract_focal_term_stats <- function(coefs, focal_terms) {
         focal_term = ft, matched_coef_name = NA_character_,
         estimate = NA_real_, std_error = NA_real_,
         statistic = NA_real_, df_denom = NA_real_, p_value = NA_real_,
-        term_failure_code = "focal_term_not_found"
+        term_failure_code = "focal_term_not_found", p_value_method = NA_character_
       ))
     }
     match_idx <- which(rn == matched_name)[1]
@@ -299,11 +308,14 @@ extract_focal_term_stats <- function(coefs, focal_terms) {
     # is no longer used for gaussian mixed models), but is retained as a
     # last-resort defensive fallback.
     p_value <- if (!is.na(pval_col)) coefs[match_idx, pval_col] else 2 * stats::pnorm(-abs(statistic))
+    # Reference distribution actually behind this p-value (reported so that
+    # coefficient-level p-values are never ambiguous downstream).
+    p_method <- if (!is.na(df_col)) "satterthwaite_t" else if (identical(cn[stat_col], "t value")) "wald_t" else "wald_z"
 
     data.table(focal_term = ft, matched_coef_name = matched_name,
                estimate = estimate, std_error = std_error,
                statistic = statistic, df_denom = df_denom, p_value = p_value,
-               term_failure_code = NA_character_)
+               term_failure_code = NA_character_, p_value_method = p_method)
   })
   rbindlist(rows)
 }
@@ -320,6 +332,7 @@ empty_focal_term_stats <- function(focal_terms, code) {
     focal_term = as.character(focal_terms), matched_coef_name = NA_character_,
     estimate = NA_real_, std_error = NA_real_, statistic = NA_real_,
     df_denom = NA_real_, p_value = NA_real_, term_failure_code = code,
+    p_value_method = NA_character_,
     raw_estimate = NA_real_, raw_std_error = NA_real_,
     raw_statistic = NA_real_, raw_p_value = NA_real_
   )
@@ -663,14 +676,16 @@ extract_coef_df_map <- function(fit) {
 #'   variance  = L %*% V %*% t(L)
 #'   SE        = sqrt(variance)
 #'   statistic = estimate / SE
-#' Two-sided p-value uses a t-distribution with the MINIMUM Satterthwaite
-#' denominator-df among the coefficients with non-zero loading in L (a
-#' conservative, standard approximation for a linear combination of
-#' Satterthwaite-corrected coefficients - see the module-level documentation
-#' for the fuller df rationale used throughout this file) when
-#' per-coefficient df is available (Gaussian lmerTest::lmer fits), else a
-#' normal (z) reference distribution (glm/lm/glmer/glmmTMB fits, which have no
-#' finite-sample denominator-df concept).
+#' Reference distribution (two-sided p-value), by model class of `fit`:
+#'   - lmerTest::lmer fit: t with the exact Satterthwaite df of the linear
+#'     combination, from lmerTest::contest1D() (NOT the minimum of the
+#'     per-coefficient dfs, which can be wrong for combinations of
+#'     coefficients tied to different variance components);
+#'   - stats::lm fit: t with residual df;
+#'   - glm / glmer / glmmTMB fits: normal (z) reference (asymptotic Wald;
+#'     no finite-sample denominator df is defined);
+#'   - fit = NULL (legacy direct calls): minimum per-coefficient df from
+#'     `coef_df` if given, else z.
 #'
 #' @param L named numeric vector (or unnamed, matched positionally to
 #'   names(beta) if names(beta) has the same length) of contrast weights on
@@ -680,10 +695,12 @@ extract_coef_df_map <- function(fit) {
 #' @param coef_df optional named numeric vector of per-coefficient
 #'   denominator df (see extract_coef_df_map()); NULL => z reference
 #' @param tol numeric; loadings with |weight| <= tol are considered zero
-#'   when selecting the df-contributing coefficients
+#'   when selecting the df-contributing coefficients (legacy path only)
+#' @param fit optional fitted model; selects the reference distribution
+#'   (see above)
 #' @return a list: estimate, std_error, statistic, df_denom (NA if z-based),
 #'   p_value, failure_code (NA_character_ on success)
-test_linear_contrast <- function(L, beta, V, coef_df = NULL, tol = 1e-8) {
+test_linear_contrast <- function(L, beta, V, coef_df = NULL, tol = 1e-8, fit = NULL) {
   fail <- function(code, estimate = NA_real_, se = NA_real_) {
     list(estimate = estimate, std_error = se, statistic = NA_real_,
          df_denom = NA_real_, p_value = NA_real_, failure_code = code)
@@ -710,7 +727,22 @@ test_linear_contrast <- function(L, beta, V, coef_df = NULL, tol = 1e-8) {
 
   statistic <- estimate / se
   df_used <- NA_real_
-  if (!is.null(coef_df)) {
+  if (inherits(fit, "lmerModLmerTest")) {
+    # Exact Satterthwaite df for THIS linear combination (not a heuristic
+    # based on single-coefficient dfs).
+    ct <- tryCatch(lmerTest::contest1D(fit, as.numeric(L), ddf = "Satterthwaite"),
+                   error = function(e) NULL)
+    if (is.null(ct) || !is.finite(ct[["df"]]) || ct[["df"]] <= 0) {
+      return(fail("contrast_df_failed", estimate, se))
+    }
+    df_used <- ct[["df"]]
+  } else if (inherits(fit, "lm") && !inherits(fit, "glm")) {
+    # OLS: exact t reference with residual df.
+    df_used <- stats::df.residual(fit)
+  } else if (is.null(fit) && !is.null(coef_df)) {
+    # Legacy path (no fit supplied): minimum per-coefficient df among the
+    # active coefficients. Only an approximation; kept for backward
+    # compatibility of direct callers.
     active <- abs(L) > tol
     if (any(active)) {
       df_candidates <- coef_df[nm[active]]
@@ -725,6 +757,94 @@ test_linear_contrast <- function(L, beta, V, coef_df = NULL, tol = 1e-8) {
   }
   list(estimate = estimate, std_error = se, statistic = statistic,
        df_denom = df_used, p_value = p_value, failure_code = NA_character_)
+}
+
+
+#' ==============================================================================
+#' OMNIBUS (MULTI-DF) TERM TESTS
+#'
+#' A factor term with k > 2 levels (e.g. Generation:Treatment with three
+#' treatments) is represented by k-1 coefficients. extract_focal_term_stats()
+#' reports ONE of them (the first matching coefficient: a single-df contrast
+#' against the reference level), which is NOT a test of the whole term. This
+#' function tests the whole term jointly (all k-1 coefficients), for every
+#' focal term that spans more than one coefficient:
+#'   - lmerTest::lmer : Type III F-test, Satterthwaite denominator df
+#'                      (lmerTest::anova(type = 3));
+#'   - lm             : Type III F-test (car::Anova);
+#'   - glm            : Type III likelihood-ratio chi-square (car::Anova);
+#'   - lme4::glmer    : likelihood-ratio chi-square (term dropped, refit;
+#'                      same procedure as the coefficient-level binomial
+#'                      GLMM test, lrt_term_p_value());
+#'   - glmmTMB        : Type III Wald chi-square (car::Anova), consistent with
+#'                      the Wald coefficient tests used for this family.
+#' NOTE: for terms marginal to a higher-order interaction (e.g. the Generation
+#' main effect in Generation * Treatment) Type III tests depend on the coding
+#' of the other factors (treatment contrasts test the effect at the reference
+#' level); the omnibus test is unambiguous for the highest-order term, which
+#' is the usual focal term.
+#'
+#' @return data.table(focal_term, formula_term, test, statistic, df_num,
+#'   df_denom, p_value, failure_code); zero rows if no focal term is multi-df.
+compute_omnibus_tests <- function(fit, focal_terms, matched_coef_names,
+                                  df = NULL, response_expr = NULL,
+                                  fixed_formula = NULL, random_formula = NULL) {
+  empty <- data.table(focal_term = character(0), formula_term = character(0),
+                      test = character(0), statistic = numeric(0), df_num = numeric(0),
+                      df_denom = numeric(0), p_value = numeric(0), failure_code = character(0))
+  if (is.null(fit)) return(empty)
+  mm <- tryCatch(stats::model.matrix(fit), error = function(e) NULL)
+  if (is.null(mm)) return(empty)
+  assign_vec <- attr(mm, "assign")
+  term_labels <- tryCatch(attr(stats::terms(fit), "term.labels"), error = function(e) NULL)
+  if (is.null(assign_vec) || is.null(term_labels)) return(empty)
+
+  rows <- list()
+  for (i in seq_along(focal_terms)) {
+    cn <- matched_coef_names[i]
+    if (is.na(cn)) next
+    ft <- resolve_coef_name_to_formula_term(fit, cn)
+    if (is.na(ft)) next
+    term_idx <- match(ft, term_labels)
+    if (sum(assign_vec == term_idx, na.rm = TRUE) < 2) next  # single-df: coefficient test is the test
+
+    out <- list(focal_term = focal_terms[i], formula_term = ft, test = NA_character_,
+                statistic = NA_real_, df_num = NA_real_, df_denom = NA_real_,
+                p_value = NA_real_, failure_code = NA_character_)
+    res <- tryCatch({
+      if (inherits(fit, "lmerModLmerTest")) {
+        a <- stats::anova(fit, type = 3)
+        r <- a[ft, ]
+        list(test = "F_type3_satterthwaite", statistic = r[["F value"]], df_num = r[["NumDF"]],
+             df_denom = r[["DenDF"]], p_value = r[["Pr(>F)"]])
+      } else if (inherits(fit, "glm")) {
+        a <- car::Anova(fit, type = 3)
+        r <- a[ft, ]
+        list(test = "LR_chisq_type3", statistic = r[["LR Chisq"]], df_num = r[["Df"]],
+             df_denom = NA_real_, p_value = r[["Pr(>Chisq)"]])
+      } else if (inherits(fit, "lm")) {
+        a <- car::Anova(fit, type = 3)
+        r <- a[ft, ]
+        list(test = "F_type3", statistic = r[["F value"]], df_num = r[["Df"]],
+             df_denom = stats::df.residual(fit), p_value = r[["Pr(>F)"]])
+      } else if (inherits(fit, "glmerMod")) {
+        l <- lrt_term_p_value(df, response_expr, fixed_formula, random_formula, cn, fit, family = "binomial")
+        if (!is.na(l$lrt_failure_code)) stop(l$lrt_failure_code)
+        list(test = "LR_chisq", statistic = l$statistic, df_num = sum(assign_vec == term_idx),
+             df_denom = NA_real_, p_value = l$p_value)
+      } else if (inherits(fit, "glmmTMB")) {
+        a <- car::Anova(fit, type = 3)
+        r <- a[ft, ]
+        list(test = "Wald_chisq_type3", statistic = r[["Chisq"]], df_num = r[["Df"]],
+             df_denom = NA_real_, p_value = r[["Pr(>Chisq)"]])
+      } else {
+        stop("omnibus_unsupported_model_class")
+      }
+    }, error = function(e) list(failure_code = paste0("omnibus_failed:", conditionMessage(e))))
+    for (nm in names(res)) out[[nm]] <- res[[nm]]
+    rows[[length(rows) + 1]] <- as.data.table(out)
+  }
+  if (length(rows) == 0) empty else rbindlist(rows, fill = TRUE)
 }
 
 #' Empty (zero-row) slope/contrast result tables with the correct columns,
@@ -787,7 +907,7 @@ compute_slope_contrasts <- function(fit, time_variable, treatment_variable, cont
   slope_rows <- lapply(levs, function(lvl) {
     L <- S[lvl, ]
     names(L) <- colnames(S)
-    r <- test_linear_contrast(L, be$beta, be$vcov, coef_df)
+    r <- test_linear_contrast(L, be$beta, be$vcov, coef_df, fit = fit)
     data.table(level = lvl, estimate = r$estimate, std_error = r$std_error,
                statistic = r$statistic, df_denom = r$df_denom, p_value = r$p_value,
                failure_code = r$failure_code)
@@ -803,7 +923,7 @@ compute_slope_contrasts <- function(fit, time_variable, treatment_variable, cont
                          failure_code = paste0("contrast_level_missing:", paste(missing_levels, collapse = ","))))
     }
     L <- colSums(sweep(S[names(w), , drop = FALSE], 1, w, `*`))
-    r <- test_linear_contrast(L, be$beta, be$vcov, coef_df)
+    r <- test_linear_contrast(L, be$beta, be$vcov, coef_df, fit = fit)
     data.table(contrast = nm, estimate = r$estimate, std_error = r$std_error,
                statistic = r$statistic, df_denom = r$df_denom, p_value = r$p_value,
                failure_code = r$failure_code)
@@ -904,6 +1024,7 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
       result$slopes <- empty_slope_stats()
       result$contrasts <- empty_contrast_stats()
     }
+    result$omnibus <- compute_omnibus_tests(NULL, character(0), character(0))
     result
   }
 
@@ -1081,6 +1202,20 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
     conv_ok <- isTRUE(fit$converged)
   }
 
+  # Informational overdispersion diagnostic (Pearson chi-square / residual df)
+  # for binomial-family fits. Values >> 1 mean extra-binomial variance, i.e.
+  # Wald/LRT p-values of the binomial model are anti-conservative; use
+  # model.family = "betabinomial" in that case. No test is altered.
+  result$dispersion_ratio <- NA_real_
+  if (family == "binomial" && (inherits(fit, "glm") || inherits(fit, "glmerMod"))) {
+    result$dispersion_ratio <- tryCatch({
+      pr <- stats::residuals(fit, type = "pearson")
+      rdf <- if (inherits(fit, "glm")) stats::df.residual(fit) else
+        stats::nobs(fit) - length(lme4::fixef(fit)) - length(lme4::getME(fit, "theta"))
+      if (rdf > 0) sum(pr^2) / rdf else NA_real_
+    }, error = function(e) NA_real_)
+  }
+
   reliable <- conv_ok
   result$converged <- conv_ok
   result$is_singular <- is_singular
@@ -1161,10 +1296,15 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
           # p-value, which are far more reliable at small sample sizes.
           term_stats$statistic[i] <- lrt$statistic
           term_stats$p_value[i] <- lrt$p_value
+          term_stats$p_value_method[i] <- "lrt_chisq"
+        } else {
+          # LRT failed: the Wald z p-value is kept (backward compatible) but
+          # is now FLAGGED instead of silently substituted.
+          term_stats$p_value_method[i] <- "wald_z_lrt_failed"
+          lrt_failed_msg <- paste0("LRT failed (", lrt$lrt_failure_code, ") for ", coef_name, "; Wald z p-value reported")
+          warn_msg <- if (is.null(warn_msg) || !nzchar(warn_msg)) lrt_failed_msg else paste(warn_msg, lrt_failed_msg, sep = "; ")
+          result$warning_msg <- warn_msg
         }
-        # If the LRT failed (lrt$p_value is NA), silently keep the
-        # Wald-based fallback already in term_stats - no failure code is
-        # recorded since the fallback is still reported.
       }
     }
   }
@@ -1214,9 +1354,17 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
   # converged fit (`reliable`); a non-converged fit yields NA contrast rows
   # with an informative failure_code, exactly mirroring the term_stats
   # handling above.
-  add_backward_compat_fields(result, term_stats,
+  out <- add_backward_compat_fields(result, term_stats,
                               fit_for_contrasts = if (reliable && !wald_unreliable) fit else NULL,
                               unavailable_code = result$failure_code %||% "did_not_converge")
+  # Omnibus (multi-df) tests of whole focal terms; additive output, only for
+  # converged, reliable fits (zero rows otherwise).
+  if (reliable && !wald_unreliable) {
+    out$omnibus <- compute_omnibus_tests(fit, term_stats$focal_term, term_stats$matched_coef_name,
+                                         df = df, response_expr = response_expr,
+                                         fixed_formula = fixed_formula, random_formula = random_formula)
+  }
+  out
 }
 
 `%||%` <- function(a, b) if (is.null(a)) b else a

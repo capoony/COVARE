@@ -166,6 +166,39 @@ if (file.exists(pc_contrasts_path)) {
   cat("NOTE: PC-model contrasts results not found; skipping PC-model contrast correction.\n")
 }
 
+# ------------------------------------------------------------------------------
+# Omnibus (multi-df) term tests: their own test families, never pooled with
+# coefficient-level (focal_term) or contrast p-values.
+#   SNP-wise: stratified by focal_term; PCA: window definition x PC x focal_term.
+# ------------------------------------------------------------------------------
+snp_om_path <- file.path(cfg$paths$output_dir, "02_snp_models", "snpwise_omnibus.tsv")
+if (file.exists(snp_om_path)) {
+  snp_om <- fread(snp_om_path)
+  if (nrow(snp_om) > 0) {
+    snp_om[, p_adj := adjust_pvalues(p_value, method), by = focal_term]
+    fwrite(snp_om, file.path(out_dir, "snpwise_omnibus_adjusted.tsv"), sep = "\t")
+    cat(sprintf("SNP-wise omnibus: %d tests adjusted (stratified by focal_term); %d significant at p_adj < 0.05.\n",
+                sum(!is.na(snp_om$p_adj)), sum(snp_om$p_adj < 0.05, na.rm = TRUE)))
+  } else {
+    fwrite(snp_om, file.path(out_dir, "snpwise_omnibus_adjusted.tsv"), sep = "\t")
+    cat("NOTE: no multi-df focal term; snpwise_omnibus_adjusted.tsv written with zero rows.\n")
+  }
+}
+pc_om_path <- file.path(cfg$paths$output_dir, "05_pc_models", "pc_omnibus.tsv")
+if (file.exists(pc_om_path)) {
+  pc_om <- fread(pc_om_path)
+  if (nrow(pc_om) > 0) {
+    strat_cols_om <- intersect(c("window_type", "requested_size", "requested_step", "pc", "focal_term"), names(pc_om))
+    pc_om[, p_adj := adjust_pvalues(p_value, method), by = strat_cols_om]
+    fwrite(pc_om, file.path(out_dir, "pc_omnibus_adjusted.tsv"), sep = "\t")
+    cat(sprintf("PC-model omnibus: %d tests adjusted (stratified by %s); %d significant at p_adj < 0.05.\n",
+                sum(!is.na(pc_om$p_adj)), paste(strat_cols_om, collapse = ", "), sum(pc_om$p_adj < 0.05, na.rm = TRUE)))
+  } else {
+    fwrite(pc_om, file.path(out_dir, "pc_omnibus_adjusted.tsv"), sep = "\t")
+    cat("NOTE: no multi-df focal term; pc_omnibus_adjusted.tsv written with zero rows.\n")
+  }
+}
+
 cat("Stage 07 complete. Output:", out_dir, "\n")
 quit(status = 0)
 

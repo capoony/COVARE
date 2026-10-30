@@ -200,9 +200,11 @@ results_dt <- rbindlist(lapply(seq_len(n_snp), function(i) {
     warning_msg = r$warning_msg %||% NA_character_,
     error_msg = r$error_msg %||% NA_character_,
     model_family = r$model_family,
+    dispersion_ratio = r$dispersion_ratio %||% NA_real_,
     focal_term = ts$focal_term,
     estimate = ts$estimate, std_error = ts$std_error, statistic = ts$statistic,
     df_denom = ts$df_denom, p_value = ts$p_value,
+    p_value_method = ts$p_value_method,
     raw_estimate = ts$raw_estimate, raw_std_error = ts$raw_std_error,
     raw_statistic = ts$raw_statistic, raw_p_value = ts$raw_p_value,
     failure_code = ifelse(!is.na(ts$term_failure_code), ts$term_failure_code, r$failure_code %||% NA_character_)
@@ -259,6 +261,20 @@ if (nrow(contrasts_dt) > 0) {
 } else {
   cat("NOTE: no model.contrasts configured; snpwise_slopes.tsv / snpwise_contrasts.tsv written with zero rows.\n")
 }
+
+# ------------------------------------------------------------------------------
+# Omnibus (multi-df) tests of whole focal terms (only terms spanning >1
+# coefficient, e.g. Generation:Treatment with >2 treatment levels). Separate
+# file: these p-values are NOT coefficient-level p-values.
+# ------------------------------------------------------------------------------
+omnibus_dt <- rbindlist(lapply(seq_len(n_snp), function(i) {
+  om <- results_list[[i]]$omnibus
+  if (is.null(om) || nrow(om) == 0) return(NULL)
+  data.table(CHROM = af$CHROM_[i], POS = af$POS_[i],
+             SNP_ID = if (!is.null(af$SNP_ID)) af$SNP_ID[i] else NA_character_, om)
+}), fill = TRUE)
+if (nrow(omnibus_dt) == 0) omnibus_dt <- data.table(CHROM = character(), POS = integer(), SNP_ID = character(), focal_term = character(), formula_term = character(), test = character(), statistic = numeric(), df_num = numeric(), df_denom = numeric(), p_value = numeric(), failure_code = character())
+fwrite(omnibus_dt, file.path(out_dir, "snpwise_omnibus.tsv"), sep = "\t")
 
 summary_dt <- data.table(
   metric = c("n_snp_tested", "n_converged", "n_failed", "family", "response_transform", "fixed_formula", "random_formula", "focal_terms",
