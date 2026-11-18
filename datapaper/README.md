@@ -31,7 +31,7 @@ datapaper/
 │       └── SimParSpace/         #   neutral calibration (100 datasets) outputs
 ├── doc/                         # manuscript drafts (git-ignored)
 └── shell/                       # runnable entry points for the analyses
-    ├── main.sh                  #   prints the three analyses in order
+    ├── main.sh                  #   prints the four analysis commands in order
     ├── EmpiricalAnalyses/       #   recombination_correlation.sh
     └── simulations/SimParSpace/ #   neutral simulation workflow
 ```
@@ -59,13 +59,14 @@ per regime; cold sampled up to generation 33, hot up to generation 58.
    map (release 6 coordinates, `data/RecombinationMap/Comeron_recomb_rates.xlsx`).
    Pearson and Spearman correlations. Only the Tobler dataset is used.
 3. **D_eff around inversion breakpoints.** Script
-   `results/EmiricalAnalyses/inversion_breakpoint_deff/run_deff_vs_inversion_distance.R`,
-   output in the same folder. Six inversions scored by Kapun et al. (2014) in
-   these populations. Breakpoint-proximal windows (within ±250 kb) are compared
-   with control windows 250 kb–2 Mb away, both as raw differences and after
-   ANCOVA adjustment for recombination rate. Benjamini–Hochberg correction across
-   breakpoints within each window definition. **No wrapper in `shell/` runs this
-   script**; it has to be started directly.
+   `results/EmiricalAnalyses/inversion_breakpoint_deff/run_deff_vs_inversion_distance.R`
+   (printed as step 3 by `shell/main.sh`), output in
+   `results/EmiricalAnalyses/inversion_breakpoint_deff/`. Six inversions scored
+   by Kapun et al. (2014) in these populations. Breakpoint-proximal windows
+   (within ±250 kb) are compared with control windows 250 kb–2 Mb away, both as
+   raw differences and after ANCOVA adjustment for recombination rate.
+   Benjamini–Hochberg correction across breakpoints within each window
+   definition. It needs the recombination map written by step 2.
 
 ### 2.2 Simulations: neutral calibration
 
@@ -99,7 +100,7 @@ per regime; cold sampled up to generation 33, hot up to generation 58.
 ## 3. Running
 
 ```bash
-# Print the three analyses in order (runs nothing)
+# Print the four analysis commands in order (runs nothing)
 bash datapaper/shell/main.sh
 ```
 
@@ -107,10 +108,8 @@ bash datapaper/shell/main.sh
 
 1. the Tobler COVARE pipeline run,
 2. `recombination_correlation.sh` (after step 1),
-3. `run_neutral_full_workflow.sh` (read the file first; most steps are commented as `# RUN:`).
-
-The inversion analysis (2.1, step 3) is not in `main.sh`. Run it directly after
-step 2.
+3. the inversion-breakpoint analysis `run_deff_vs_inversion_distance.R` (after step 2),
+4. `run_neutral_full_workflow.sh` (read the file first; most steps are commented as `# RUN:`).
 
 ## 4. Dependencies and known gaps
 
