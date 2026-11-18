@@ -12,17 +12,15 @@
 # aligned to release 6 coordinates.
 #
 # IMPORTANT (species scope): this analysis is restricted to the D.
-# melanogaster datasets bundled with this repository (Martins 2014 and
-# Tobler 2014). Barghi et al. (2017) is D. simulans, so it is deliberately
+# melanogaster dataset used in the data paper (Tobler 2014). Barghi et al. (2017) is D. simulans, so it is deliberately
 # EXCLUDED here - the Comeron recombination map is D. melanogaster-specific
 # and its genomic coordinates are not valid for D. simulans, even though
 # chromosome-arm names happen to match.
 #
 # The 100 kb NON-OVERLAPPING physical windows needed for a statistically valid
 # correlation (see below) are computed INSIDE the standard result directories
-# (datapaper/results/EmiricalAnalyses/results_Martins2014 and
-# datapaper/results/EmiricalAnalyses/results_Tobler2014): the dataset configs
-# (datapaper/results/EmiricalAnalyses/config/{martins_2014,tobler_2014}_config.yaml)
+# (datapaper/results/EmiricalAnalyses/results_Tobler2014): the dataset config
+# (datapaper/results/EmiricalAnalyses/config/tobler_2014_config.yaml)
 # define the window schedule used by the COVARE pipeline, and both now
 # include a physical size=100000 / step=100000 definition in addition to the
 # original overlapping windows. Only the cheap window stages (04 define_windows
@@ -52,9 +50,9 @@
 #   --outdir <dir>          Output directory (default:
 #                           datapaper/results/EmiricalAnalyses/recombination_correlation)
 #   --datasets <list>       Comma-separated Name=output_dir pairs, D.
-#                           melanogaster datasets ONLY (default: the bundled
-#                           Martins2014 + Tobler2014 result directories, which
-#                           include the 100 kb non-overlapping windows)
+#                           melanogaster datasets ONLY (default: the Tobler2014
+#                           result directory, which includes the 100 kb
+#                           non-overlapping windows)
 #
 # Exit codes: 0 success, non-zero on failure.
 # ==============================================================================
@@ -71,12 +69,10 @@ SHEET="R6 Recomb Melanogaster"
 OUTDIR="${DATAPAPER_ROOT}/results/EmiricalAnalyses/recombination_correlation"
 
 CONFIG_DIR="${DATAPAPER_ROOT}/results/EmiricalAnalyses/config"
-MARTINS_CONFIG="${CONFIG_DIR}/martins_2014_config.yaml"
 TOBLER_CONFIG="${CONFIG_DIR}/tobler_2014_config.yaml"
-MARTINS_OUT="${DATAPAPER_ROOT}/results/EmiricalAnalyses/results_Martins2014"
 TOBLER_OUT="${DATAPAPER_ROOT}/results/EmiricalAnalyses/results_Tobler2014"
 
-DATASETS="Martins2014=${MARTINS_OUT},Tobler2014=${TOBLER_OUT}"
+DATASETS="Tobler2014=${TOBLER_OUT}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -90,7 +86,7 @@ done
 # Safety guard: this stage is D. melanogaster-only (Comeron map). Refuse to
 # proceed if a Barghi/simulans dataset is (accidentally) requested.
 if echo "$DATASETS" | grep -qi "barghi"; then
-  die "Refusing to run: Barghi et al. (2017) is D. simulans and is not compatible with the D. melanogaster Comeron recombination map. Only pass D. melanogaster datasets (e.g. Martins2014, Tobler2014) via --datasets."
+  die "Refusing to run: Barghi et al. (2017) is D. simulans and is not compatible with the D. melanogaster Comeron recombination map. Only pass D. melanogaster datasets (here: Tobler2014) via --datasets."
 fi
 
 check_cmd Rscript
@@ -134,9 +130,6 @@ ensure_100kb_windows() {
 
 # Only ensure the 100 kb windows for the datasets actually requested via
 # --datasets (the data paper uses Tobler 2014 only).
-if [[ "$DATASETS" == *Martins2014* ]]; then
-  ensure_100kb_windows "Martins2014" "$MARTINS_OUT" "$MARTINS_CONFIG"
-fi
 if [[ "$DATASETS" == *Tobler2014* ]]; then
   ensure_100kb_windows "Tobler2014" "$TOBLER_OUT" "$TOBLER_CONFIG"
 fi

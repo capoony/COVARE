@@ -1,0 +1,141 @@
+# ==============================================================================
+# COVARE pipeline configuration — Tobler et al. (2014) dataset
+#
+# Drosophila melanogaster "Hot"/"Cold" cage Evolve-and-Resequence experiment
+# (bundled in datapaper/data/Tobler_2014/). Ancestral (F0) replicate pools BR3/BR4/BR9
+# were split into the Hot and Cold selection regimes; from generation 15
+# onward, each regime was propagated in its own replicate cages, sampled at
+# generations 15, 23/27 (Hot only), 33 (Cold only), 37, and 59 (Hot only).
+#
+# NOTE on metadata / ancestral (generation-0) samples: Meta.csv lists the
+# three ancestral replicate pools BR3, BR4, BR9 TWICE - once assigned to the
+# "Hot" regime and once to the "Cold" regime (the same pool was used as the
+# generation-0 timepoint for both selection regimes) - but sample IDs must
+# be unique in the metadata table, and the allele-frequency/depth matrices
+# originally contain only ONE column per ancestral sample. This was resolved
+# via datapaper/data/Tobler_2014/prepare_dataset.R (run once; outputs already
+# committed here), which:
+#   1. duplicates the BR3/BR4/BR9 columns in the AF and depth matrices,
+#      renamed <ID>_Hot / <ID>_Cold (identical values in both copies), and
+#   2. renames the corresponding two Meta.csv rows per ancestral sample to
+#      the same <ID>_Hot / <ID>_Cold identifiers,
+# producing Meta_dupanc.csv (22 unique rows) and the matching
+# *.dupanc.af.gz / *.dupanc.depths.gz matrices (29 sample columns) used
+# below. Re-run prepare_dataset.R if the source Meta.csv/AF/depths files are
+# ever updated.
+# ==============================================================================
+
+paths:
+  af_matrix: "/media/inter/mkapun/projects/HaplotypePCA/datapaper/data/Tobler_2014/AllDmelCagePops_F0toF59_RepIndMasked.dupanc.af.gz"
+  metadata: "/media/inter/mkapun/projects/HaplotypePCA/datapaper/data/Tobler_2014/Meta_dupanc.csv"
+  weight_matrix: "/media/inter/mkapun/projects/HaplotypePCA/datapaper/data/Tobler_2014/AllDmelCagePops_F0toF59_RepIndMasked.dupanc.depths.gz"
+  exclude_samples_file: ""
+  output_dir: "/media/inter/mkapun/projects/HaplotypePCA/datapaper/results/EmiricalAnalyses/results_Tobler2014"
+
+
+
+# ------------------------------------------------------------------------------
+samples:
+  id_col: "ID"
+  generation_col: "Generation"
+  treatment_col: "Treatment"
+  replicate_col: "Replicate"
+  exclude: []
+
+
+# ------------------------------------------------------------------------------
+input_format:
+  delimiter: "auto"
+
+# ------------------------------------------------------------------------------
+filtering:
+  max_missing_frac: 0.0
+  min_mean_af: 0.05
+  max_mean_af: 1.0
+  min_maf: 0.0
+  min_variance: 0.0
+  min_weight: 0
+  max_weight: 0
+  max_zero_frac: 0.10           # remove SNPs with more than this fraction of samples at AF == 0 (set to 1.0 to disable)
+  remove_invariant: true
+  remove_duplicated_positions: true
+  exclude_chroms: []
+  exclude_regions_bed: ""
+
+
+# ------------------------------------------------------------------------------
+model:
+  # Treatment has TWO levels here ("Hot", "Cold"); generation-0 samples are
+  # tagged with the regime they were subsequently used for (see NOTE above),
+  # so Generation*Treatment is a fully identifiable factorial design. Both
+  # the main Generation effect and the Generation:Treatment interaction
+  # (Hot vs. Cold difference in slope) are reported as focal terms from the
+  # SAME fitted model.
+  #
+  # NOTE on focal_term naming: focal_term entries should name the underlying
+  # FORMULA TERM (e.g. "Generation:Treatment"), not a specific coefficient/
+  # factor-level name (e.g. "Generation:TreatmentHot"). The pipeline (see
+  # R/lib_models.R: match_focal_term_coef_name(),
+  # resolve_coef_name_to_formula_term()) resolves a bare formula-term name
+  # like "Generation:Treatment" to the correct underlying model coefficient
+  # for Wald-statistic extraction AND to the correct formula term to drop
+  # for the likelihood-ratio test (LRT) used for the reported p-value -
+  # using the bare term name here ensures both resolve unambiguously and
+  # consistently, regardless of which factor level lme4 happens to treat as
+  # the reference level.
+  fixed_formula: "Generation * Treatment"
+  random_formula: "(1 | Replicate)"
+  focal_term: ["Generation", "Generation:Treatment"]
+  family: "binomial"
+
+  # weight_matrix (read-depth matrix) is supplied, so binomial-family
+  # SNP-wise/window models use it as the depth denominator.
+  use_weights_as_denominator: true
+
+
+
+
+# ------------------------------------------------------------------------------
+windows:
+  # Fixed physical windows. NOTE: the 100 kb / 100 kb definition (added for
+  # the recombination-rate correlation, see
+  # datapaper/shell/EmpiricalAnalyses/recombination_correlation.sh) is NON-OVERLAPPING
+  # and tiles each chromosome once, so every window maps one-to-one onto a
+  # Comeron et al. 100 kb map bin of the "R6 Recomb Melanogaster" worksheet.
+  physical:
+    - {size_bp: 50000, step_bp: 10000}
+    - {size_bp: 100000, step_bp: 100000}   # 100 kb non-overlapping windows
+  snp_count:
+    - {n_snps: 250, step_snps: 125}
+    - {n_snps: 5000, step_snps: 2500}
+  min_snps_per_window: 10
+
+# ------------------------------------------------------------------------------
+pca:
+  scale: false
+  pc_selection:
+    strategy: "cumulative_variance"
+    n_pcs: 2
+    cum_var_threshold: 0.80
+
+# ------------------------------------------------------------------------------
+multiple_testing:
+
+  method: "bonferroni"
+
+# ------------------------------------------------------------------------------
+compute:
+  threads: 64
+  seed: 42
+
+# ------------------------------------------------------------------------------
+plotting:
+  chrom_order_file: ""
+  chroms: ["X", "2L", "2R", "3L", "3R"]
+  formats: ["pdf", "png"]
+
+
+# ------------------------------------------------------------------------------
+runtime:
+  dry_run: false
+  force_overwrite: false

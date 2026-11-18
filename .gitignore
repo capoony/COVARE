@@ -1,7 +1,19 @@
 old/
 logs/
 
-datapaper/*
 !datapaper/README.md
 !datapaper/shell/
 !datapaper/shell/**
+# Unused shell scripts kept locally only; not synced
+datapaper/shell/old/
+
+
+# Results: ignore everything under datapaper/results/ except the Tobler config
+datapaper/results/**
+!datapaper/results/EmiricalAnalyses/
+!datapaper/results/EmiricalAnalyses/config/
+!datapaper/results/EmiricalAnalyses/config/tobler_2014_config.yaml
+
+# The datapaper folder is otherwise ignored by the rule above; keep it explicit
+datapaper/data/
+datapaper/doc/
