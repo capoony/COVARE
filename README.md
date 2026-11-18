@@ -80,11 +80,44 @@ resume or single-stage runs.
 * Python (>= 3) only for optional converters outside the core pipeline
   (`scripts/sync2AF.py` SYNC→AF/depth conversion).
 
-Dependencies are checked/installed automatically by stage 00:
+Dependencies are checked by stage 00. Installation happens only when you pass
+`--install-deps`:
 
 ```bash
 bash shell/main.sh --config <config.yaml> --stage check_dependencies --install-deps
 ```
+
+### 2.1 What happens when an R package is missing
+
+* **Required packages** (all packages in `R/check_dependencies.R` except the
+  optional ones): without `--install-deps`, stage 00 lists the missing
+  packages, prints the `install.packages()` / `BiocManager::install()` command,
+  and exits with status 1. The pipeline stops before any analysis. With
+  `--install-deps`, stage 00 installs the missing CRAN packages (and
+  `BiocManager` plus `qvalue` if needed). If an installation fails, stage 00
+  exits with status 1 and the pipeline stops. `--no-install-deps` never
+  attempts installation and fails at once.
+* **`glmmTMB`**: needed only for `model.family: betabinomial`. If it is missing
+  and that family is requested, the configuration check stops with an error
+  that names the package. Other model families are unaffected.
+* **`qvalue` (optional)**: if it is missing, the pipeline does not stop.
+  `R/lib_fdr.R` falls back to Benjamini–Hochberg and prints a warning. The
+  fallback is recorded only in that warning and in the console/log output,
+  not as a column in the result tables. A run without `qvalue` therefore
+  produces BH-adjusted values where the configuration asked for `qvalue`.
+  Check the log for this warning when using `multiple_testing.method: qvalue`.
+* **`RhpcBLASctl` (optional)**: if it is missing, thread capping falls back to
+  environment variables. Results are not affected.
+* **`readxl`**: used only by the recombination-rate correlation step
+  (`R/run_recombination_correlation.R`). It is **not** in the stage 00 package
+  list, so stage 00 does not report it as missing. That step stops at its
+  first `library(readxl)` call if the package is absent. Install it with
+  `install.packages("readxl")` before running that step.
+* **Which R is used**: every stage calls `Rscript` from `PATH`. If `PATH`
+  points to an R installation without the required packages, stage 00 reports
+  them missing for that installation. Different `Rscript` binaries on `PATH`
+  (for example a system R and a conda R) can therefore give different results.
+  Check which one is used with `which -a Rscript`.
 
 ---
 
