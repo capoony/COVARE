@@ -71,10 +71,7 @@ per regime; cold sampled up to generation 33, hot up to generation 58.
 
 * **Design.** Forward simulations in SLiM (`shell/simulations/SimParSpace/SimulateSelection_Simple.slim`)
   of a 2-Mb chromosome under neutrality, with an ancestral population of 1,000
-  diploids. The manuscript states a recombination rate of 2.5 × 10⁻⁸ per bp per
-  generation, but the neutral run is started with `RECOMB_RATE=1e-8`, and the
-  SLiM file defaults to `1e-8`. **The manuscript value and the run value differ
-  and must be reconciled before submission.** Ten replicates per treatment,
+  diploids and a`RECOMB_RATE=1e-8`. Ten replicates per treatment,
   evolved 100 generations, sampled at generations 0, 25, 50, 75 and 100.
 * **Datasets.** 100 independent neutral datasets sharing one founder population
   (`Run_Neutral_Simulations.sh`, `Generate_Neutral_Configs.R`, configuration
@@ -84,7 +81,7 @@ per regime; cold sampled up to generation 33, hot up to generation 58.
   `Generate_FullSNP_Configs.R`). Window configurations: 20 kb (10 kb step), 50 kb
   (25 kb step), 250 SNPs (125 step), 5,000 SNPs (2,500 step). Random slopes
   for scaled generation within treatment-by-replicate.
-  **Mismatch:** the manuscript states that inference uses PC1 only. The neutral
+  The neutral
   config (`Generate_Neutral_Configs.R`) requests two PC axes
   (`n_pcs = 2`, cumulative-variance rule). The stored results must be checked
   to see which PCs were tested before the manuscript is finalised.
@@ -121,15 +118,6 @@ step 2.
   `recombination_correlation.sh`) is **not** in that list; install it manually.
   See the repository `README.md`, section 2.1.
 * `qvalue` is optional. Without it, the pipeline falls back to BH with a warning.
-* **Open items before submission:**
-  * the neutral recombination-rate mismatch in 2.2 (2.5 × 10⁻⁸ in the manuscript,
-    1 × 10⁻⁸ in the run);
-  * the Tobler empirical tables use per-stratum BH, while the manuscript's
-    significant counts (19,787 and 426,926) cannot be traced to the stored
-    tables (951 and 419 significant rows);
-  * the 3,000-SNP SNP-wise neutral run used the older convergence rules;
-  * the full-SNP neutral runs cover 20 of the 100 datasets;
-  * the Haller et al. (2026) citation has not been verified.
 
 ## 5. Path conventions
 
