@@ -26,8 +26,7 @@ modular Bash wrappers, each invoking a focused R script. Bash handles
 orchestration, dependency/logging/restart logic; R does all statistics
 (`lme4`, `lmerTest`, `glmmTMB`), PCA/SVD and plotting (`ggplot2`).
 Python is only needed for optional helpers outside the core stages
-(`scripts/sync2AF.py` SYNC→AF/depth conversion; SLiM input builders
-under `datapaper/shell/simulations/`).
+(`scripts/sync2AF.py` SYNC→AF/depth conversion).
 
 Conceptually the workflow (Fig. 1 of the paper) is:
 
@@ -79,8 +78,7 @@ resume or single-stage runs.
 * Bash >= 4 (associative arrays used in `main.sh`).
 * Standard Unix tools: `gzip`, `awk`.
 * Python (>= 3) only for optional converters outside the core pipeline
-  (`scripts/sync2AF.py` SYNC→AF/depth conversion; `datapaper/shell/simulations/…`
-  SLiM input builders).
+  (`scripts/sync2AF.py` SYNC→AF/depth conversion).
 
 Dependencies are checked/installed automatically by stage 00:
 
@@ -130,15 +128,6 @@ samples): a few minutes on a few threads.
 
 `config/pipeline_config.yaml` is a fully documented **template with
 placeholder paths** (`/path/to/your/...`) — edit it for your dataset.
-
-The empirical and simulation analyses of the data paper (Tobler 2014
-thermal selection; SLiM localization and D_eff benchmarks) are bundled
-separately under `datapaper/` — see `datapaper/README.md`; their guided
-entry point is:
-
-```bash
-bash datapaper/shell/main.sh --help
-```
 
 To analyse your own dataset, copy the example config and edit the paths and
 parameters:
@@ -364,10 +353,8 @@ for interpretation:
   or recombination rate. With normalized eigenvalue weights
   `w_i = lambda_i / sum(lambda)`, `D_eff = 1 / sum(w_i^2)` (participation
   ratio over all non-zero eigenvalues); `D_norm = D_eff / rank`. Low D_eff
-  means covariance is concentrated in few dominant dimensions; in the paper,
-  D_eff correlates positively with recombination rate and drops near some
-  inversion breakpoints, supporting a linkage interpretation — but
-  recombination is only one of several processes shaping local covariance.
+  means covariance is concentrated in few dominant dimensions. Recombination
+  is only one of several processes that shape local covariance.
 * **Binomial SNP-wise models**: when a weight/depth matrix is supplied (and
   `model.use_weights_as_denominator: true`), the proper count formulation
   `cbind(successes, failures)` is used for `binomial`/`betabinomial`.
@@ -551,10 +538,7 @@ COVARE_project/
 │   ├── run_validate_input.R ... run_figures.R
 │   ├── render_report.R, run_report.Rmd
 │   └── make_synthetic_dataset.R   # synthetic end-to-end test-data generator
-├── scripts/                        # optional converters (sync2AF.py)
-└── datapaper/                      # data-paper analyses and materials
-    ├── shell/main.sh              #   guided entry point (empirical + simulation)
-    └── README.md                  #   layout of the data-paper bundle
+└── scripts/                        # optional converters (sync2AF.py)
 ```
 
 ---
