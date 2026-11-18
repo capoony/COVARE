@@ -89,8 +89,8 @@ input_format:
 # ==============================================================================
 filtering:
   max_missing_frac:  0.0      # remove SNPs with more than this fraction missing
-  min_mean_af:      0.0      # remove SNPs with mean AF below this value
-  max_mean_af:      1.0      # remove SNPs with mean AF above this value
+  min_mean_af:      0.05      # remove SNPs with mean AF below this value
+  max_mean_af:      0.95      # remove SNPs with mean AF above this value
   min_maf:          0.0      # remove SNPs with global MAF below this
   min_variance:     0.0      # remove SNPs with AF variance below this
   min_weight:        0        # remove SNPs with mean weight/depth below this (0 = off)
@@ -153,7 +153,7 @@ pca:
   logit_epsilon: 0.001           # clipping margin used only when transform: "logit"; must be in (0, 0.5)
   pc_selection:
     strategy: "cumulative_variance"   # fixed | individual_up_to | cumulative_variance | eigenvalue_threshold | all_nonzero
-    n_pcs: 2                          # used by "fixed" / "individual_up_to" to cap the
+    n_pcs: 1                          # used by "fixed" / "individual_up_to" to cap the
                                       # number of RETAINED PCs, and by stage 09 as the
                                       # maximum number of PC AXES PLOTTED per per-PC
                                       # figure family (numeric order: PC1, PC2, ...,
@@ -164,7 +164,7 @@ pca:
 
 # ==============================================================================
 multiple_testing:
-  method: "BH"                  # BH | qvalue | bonferroni  (case-insensitive)
+  method: "bonferroni"                  # BH | qvalue | bonferroni  (case-insensitive)
                                 #   BH:         Benjamini-Hochberg FDR (base R)
                                 #   qvalue:     Storey q-values (needs the
                                 #               Bioconductor 'qvalue' package;

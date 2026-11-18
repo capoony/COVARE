@@ -11,6 +11,16 @@ initialize() {
     if (!exists("SELECTION_COEFF")) defineConstant("SELECTION_COEFF", 0.05); // Selection coefficient
     if (!exists("TARGET_AF")) defineConstant("TARGET_AF", 0.1);  // Target allele frequency for beneficial SNP
     if (!exists("OUTDIR")) defineConstant("OUTDIR", "/media/inter/mkapun/projects/HaplotypePCA/datapaper/results/simulations/SimParSpace/parameter_sweep");
+    if (!exists("FOUNDER_DIR")) defineConstant("FOUNDER_DIR", OUTDIR); // Directory holding founder_Ne*_burnin.txt (may be shared)
+    if (!exists("NULL_MODE")) defineConstant("NULL_MODE", F);       // T = neutral: s=0 in BOTH regimes, no beneficial SNP
+    if (!exists("DATASET_ID")) defineConstant("DATASET_ID", 0);     // 0 = legacy seeding; >0 = independent neutral dataset
+    
+    // Effective selection coefficient (always 0 in NULL_MODE)
+    if (NULL_MODE) {
+        defineConstant("SEL_EFF", 0.0);
+    } else {
+        defineConstant("SEL_EFF", SELECTION_COEFF);
+    }
     
     // Seed handling
     if (REPLICATE == 0) {
@@ -19,8 +29,18 @@ initialize() {
     } else {
         // Fixed seed for beneficial SNP selection (same SNP across ALL Ne and replicates)
         setSeed(100);
-        // Unique seed for evolution phase (Ne + replicate specific)
-        defineConstant("REPLICATE_SEED", 42 + asInteger(NE/100) + 100 * REPLICATE);
+        if (!NULL_MODE & DATASET_ID == 0) {
+            // LEGACY seed (selection simulations): kept byte-for-byte so existing
+            // results stay reproducible. NOTE: it ignores REGIME.
+            defineConstant("REPLICATE_SEED", 42 + asInteger(NE/100) + 100 * REPLICATE);
+        } else {
+            // Independent seed per dataset x Ne x regime x replicate. REGIME is part
+            // of the seed, so control and selected replicates never share a stream.
+            // Unique for NE < 100000, REPLICATE < 1000, any DATASET_ID.
+            regime_idx = (REGIME == "selected") ? 1 else 0;
+            defineConstant("REPLICATE_SEED",
+                1000000000 * DATASET_ID + 10000 * NE + 1000 * regime_idx + REPLICATE);
+        }
     }
     
     // Simulation parameters
@@ -42,7 +62,7 @@ initialize() {
     // Initialize mutation types
     initializeMutationRate(MU);
     initializeMutationType("m1", 0.5, "f", 0.0);  // Neutral
-    initializeMutationType("m2", 0.5, "f", SELECTION_COEFF);  // Beneficial
+    initializeMutationType("m2", 0.5, "f", SEL_EFF);  // Beneficial (s=0 in NULL_MODE)
     
     // Genomic element
     initializeGenomicElementType("g1", m1, 1.0);
@@ -54,7 +74,7 @@ initialize() {
 
 // Create initial population
 1 early() {
-    defineConstant("BURNIN_FILE", OUTDIR + "/founder_Ne" + FOUNDER_NE + "_burnin.txt");
+    defineConstant("BURNIN_FILE", FOUNDER_DIR + "/founder_Ne" + FOUNDER_NE + "_burnin.txt");
     
     if (REPLICATE == 0) {
         // FOUNDER CREATION
@@ -75,7 +95,8 @@ initialize() {
         catn("=================================================================");
         catn("Replicate: " + REPLICATE);
         catn("Ne: " + NE);
-        catn("Selection coefficient: " + SELECTION_COEFF);
+        catn("Selection coefficient: " + SEL_EFF + (NULL_MODE ? " (NULL_MODE)" else ""));
+        catn("Dataset ID: " + DATASET_ID + "; evolution seed: " + REPLICATE_SEED);
         catn("Target AF for beneficial SNP: " + TARGET_AF);
         catn("Recombination rate: " + RECOMB_RATE);
         catn("=================================================================");
@@ -134,7 +155,8 @@ initialize() {
         catn("  Difference: " + af_diffs[best_idx]);
         
         // Convert to beneficial if regime is "selected", keep neutral if "control"
-        if (REGIME == "selected") {
+        // NULL_MODE: no conversion in either regime (s=0 everywhere, no beneficial file)
+        if (REGIME == "selected" & !NULL_MODE) {
             selected_mut.setSelectionCoeff(SELECTION_COEFF);
             selected_mut.setMutationType(m2);
             catn("  Regime: SELECTED (s=" + SELECTION_COEFF + ")");
@@ -145,7 +167,11 @@ initialize() {
             line = "2L\t" + selected_mut.position + "\tA\tT\t" + actual_af + "\t" + SELECTION_COEFF;
             writeFile(beneficial_file, line, append=T);
         } else {
-            catn("  Regime: CONTROL (neutral, s=0)");
+            if (NULL_MODE) {
+                catn("  Regime: " + REGIME + " (NULL_MODE: neutral, s=0)");
+            } else {
+                catn("  Regime: CONTROL (neutral, s=0)");
+            }
         }
         
         // Initialize tracking

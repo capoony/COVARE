@@ -141,8 +141,8 @@ res <- fit_one_model(d, "y", "Generation * Treatment", "(1 | Replicate)", "gauss
                      treatment_cols = "Treatment", replicate_col = "Replicate",
                      time_variable = "Generation", treatment_variable = "Treatment",
                      contrasts = list(C_vs_A = c(A = -1, C = 1)))
-check("fit_one_model: omnibus table present and p_value_method = satterthwaite_t",
-      nrow(res$omnibus) == 1 && res$term_stats$p_value_method == "satterthwaite_t")
+check("fit_one_model (lmer): omnibus table present and p_value_method = lrt_chisq_ml",
+      nrow(res$omnibus) == 1 && res$term_stats$p_value_method == "lrt_chisq_ml")
 check("fit_one_model: coefficient-level output unchanged (first matching coefficient)",
       res$term_stats$matched_coef_name == "Generation:TreatmentB")
 

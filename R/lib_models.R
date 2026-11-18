@@ -1151,9 +1151,17 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
     conv_msgs <- unlist(fit@optinfo$conv$lme4$messages, use.names = FALSE)
     conv_msgs <- conv_msgs[!is.na(conv_msgs) & nzchar(conv_msgs)]
     boundary_idx <- grepl("^boundary \\(singular\\) fit", conv_msgs)
-    # Only messages OTHER than the boundary/singular notice indicate a real
-    # optimizer failure (e.g. "Model failed to converge with ...").
-    conv_ok <- length(conv_msgs[!boundary_idx]) == 0
+    # Three categories are kept distinct (consistent rule for SNP-wise and PC
+    # branches, neutral and selected datasets):
+    #   1. singular fit      - boundary variance estimate; informational, retained.
+    #   2. conditioning      - "Model is nearly unidentifiable ... very large
+    #                          eigenvalue" (lme4 checkConv on the Hessian scale).
+    #                          The optimizer finished; estimates are retained and
+    #                          flagged via warning_msg / failure_code.
+    #   3. genuine failure   - any other optimizer message (e.g. "Model failed to
+    #                          converge with max|grad| ..."): estimates are NA'd.
+    conditioning_idx <- grepl("nearly unidentifiable|very large eigenvalue", conv_msgs)
+    conv_ok <- length(conv_msgs[!boundary_idx & !conditioning_idx]) == 0
     if (any(boundary_idx)) {
       # Keep the informational notice visible in the QC output (it used to
       # be silently dropped, since it is emitted as a message rather than a
@@ -1164,6 +1172,11 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
         if (conv_ok) " (informational; fit converged and is retained)" else " (fit ALSO failed to converge)"
       )
       warn_msg <- if (is.null(warn_msg) || !nzchar(warn_msg)) boundary_note else paste(warn_msg, boundary_note, sep = "; ")
+      result$warning_msg <- warn_msg
+    }
+    if (any(conditioning_idx) && conv_ok) {
+      cond_note <- "conditioning warning: optimizer finished but Hessian is ill-conditioned (nearly unidentifiable); estimate retained and flagged"
+      warn_msg <- if (is.null(warn_msg) || !nzchar(warn_msg)) cond_note else paste(warn_msg, cond_note, sep = "; ")
       result$warning_msg <- warn_msg
     }
     is_singular <- tryCatch(isTRUE(lme4::isSingular(fit, tol = 1e-4)), error = function(e) FALSE)
@@ -1268,6 +1281,48 @@ fit_one_model <- function(df, response_expr, fixed_formula, random_formula, fami
   # extract_focal_term_stats(), which is both more standard and
   # substantially cheaper than a per-term refit.
   # ----------------------------------------------------------------------
+  # GAUSSIAN LMM (lmerTest::lmer, REML): the focal term is tested by the SAME
+  # likelihood-ratio procedure as the binomial GLMM, so SNP-wise and PC-score
+  # analyses share one testing rule. Both the full and reduced models are
+  # refitted with ML (REML = FALSE) so their log-likelihoods are comparable;
+  # the Satterthwaite p-value from the REML fit is retained in
+  # `satterthwaite_p_value` for reference but is no longer the reported p-value.
+  if (conv_ok && inherits(fit, "merMod") && family == "gaussian") {
+    full_ml <- tryCatch(
+      suppressWarnings(suppressMessages(lme4::lmer(form, data = df, REML = FALSE))),
+      error = function(e) NULL
+    )
+    for (i in seq_len(nrow(term_stats))) {
+      term_stats$satterthwaite_p_value[i] <- term_stats$p_value[i]
+      coef_name <- term_stats$matched_coef_name[i]
+      if (is.null(full_ml)) {
+        term_stats$p_value_method[i] <- "satterthwaite_t_ml_refit_failed"
+        term_stats$p_value[i] <- NA_real_
+        term_stats$term_failure_code[i] <- "ml_refit_failed"
+        next
+      }
+      if (is.na(term_stats$term_failure_code[i]) && !is.na(coef_name)) {
+        lrt <- tryCatch(
+          lrt_term_p_value(df, response_expr, fixed_formula, random_formula, coef_name, full_ml,
+                           family = "gaussian"),
+          error = function(e) list(statistic = NA_real_, p_value = NA_real_,
+                                    lrt_failure_code = "lrt_unexpected_error")
+        )
+        if (!is.na(lrt$p_value)) {
+          term_stats$statistic[i] <- lrt$statistic
+          term_stats$p_value[i] <- lrt$p_value
+          term_stats$p_value_method[i] <- "lrt_chisq_ml"
+        } else {
+          term_stats$p_value_method[i] <- "satterthwaite_t_lrt_failed"
+          lrt_failed_msg <- paste0("LRT failed (", lrt$lrt_failure_code, ") for ", coef_name,
+                                   "; Satterthwaite t p-value reported")
+          warn_msg <- if (is.null(warn_msg) || !nzchar(warn_msg)) lrt_failed_msg else paste(warn_msg, lrt_failed_msg, sep = "; ")
+          result$warning_msg <- warn_msg
+        }
+      }
+    }
+  }
+
   if (conv_ok && inherits(fit, "merMod") && family == "binomial") {
     for (i in seq_len(nrow(term_stats))) {
       # Pass the MATCHED COEFFICIENT NAME (e.g. "Generation:TreatmentHot"),

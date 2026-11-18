@@ -1,5 +1,0 @@
-condition	K_values	Ne	start_AF	selection_s	recombination_rate	replicates_per_K	evolutionary_runs	purpose
-baseline	1,2,4,8	1000	0.10	0.05	1e-8	20	80	Primary D_eff versus true K_eff calibration
-weak_selection	1,2,4,8	1000	0.10	0.01	1e-8	10	40	Test robustness when deterministic selection is weaker
-high_recomb	1,2,4,8	1000	0.10	0.05	1e-7	10	40	Test breakdown/recovery as haplotype blocks recombine faster
-low_start_AF	1,2,4,8	1000	0.02	0.05	1e-8	10	40	Test robustness when each founder haplotype starts with fewer copies

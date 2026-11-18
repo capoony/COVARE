@@ -110,7 +110,21 @@ if (file.exists(pc_path)) {
     # Back-fill p-values from raw_p_values for singular-but-converged models
     pc_dt <- back_fill_pvalues(pc_dt)
     strat_cols <- intersect(c("window_type", "requested_size", "requested_step", "pc", "focal_term"), names(pc_dt))
-    pc_dt[, p_adj := adjust_pvalues(p_value, method), by = strat_cols]
+    # Per-stratum correction (legacy; retained for backward compatibility).
+    # Each window definition x PC x focal term is its own BH family. NOTE: this
+    # splits the discovery set into many small families and does NOT control
+    # the FDR across the whole discovery analysis.
+    pc_dt[, p_adj_perstratum := adjust_pvalues(p_value, method), by = strat_cols]
+    pc_dt[, p_adj := p_adj_perstratum]
+    # Family-wide correction (default for combined discovery reporting): ONE
+    # correction over every converged focal test in the dataset, across all
+    # window definitions, sizes, steps, PC axes and focal terms in the family.
+    # Non-converged rows have no valid p-value and are excluded from the family.
+    pc_dt[, p_adj_family := NA_real_]
+    fam_idx <- which(pc_dt$converged %in% TRUE & !is.na(pc_dt$p_value))
+    if (length(fam_idx) > 0) {
+      pc_dt$p_adj_family[fam_idx] <- adjust_pvalues(pc_dt$p_value[fam_idx], method)
+    }
     fwrite(pc_dt, file.path(out_dir, "pc_model_results_adjusted.tsv"), sep = "\t")
     cat(sprintf("PC-model: %d tests adjusted (stratified by %s); %d significant at q/p_adj < 0.05.\n",
                 sum(!is.na(pc_dt$p_adj)), paste(strat_cols, collapse = ", "), sum(pc_dt$p_adj < 0.05, na.rm = TRUE)))
